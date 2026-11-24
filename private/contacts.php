@@ -1,0 +1,317 @@
+<?php
+const CONTACT_FIELDS = [
+    'first_name'=>['First name',120,'text'], 'last_name'=>['Last name',120,'text'],
+    'designation'=>['Designation',120,'text'], 'company'=>['Company name',190,'text'],
+    'email'=>['Email',190,'email'], 'secondary_email'=>['Secondary email',190,'email'],
+    'mobile'=>['Mobile with country code',40,'tel'], 'telephone'=>['Telephone',40,'tel'],
+    'whatsapp'=>['WhatsApp number',40,'tel'], 'website'=>['Website',255,'text'],
+    'address'=>['Address',500,'textarea'], 'city'=>['City',120,'text'],
+    'state'=>['State',120,'text'], 'country'=>['Country',120,'text'], 'postal_code'=>['Postal code',30,'text']
+];
+function contactName(array $contact): string {
+    return trim($contact['first_name'] . ' ' . $contact['last_name']) ?: $contact['company'];
+}
+function gradeOptions(bool $active = false): array {
+    return categoryGradeOptions($active);
+}
+function selectedIds(string $key): array {
+    $items = $_POST[$key] ?? [];
+    if (!is_array($items) || count($items)>500) throw new InputError('Too many selections.');
+    $ids = array_unique(array_map('idValue',$items));
+    if (in_array(0,$ids,true)) throw new InputError('Choose valid records.');
+    return $ids;
+}
+function contactFilter(array $input, string $page = 'contacts'): array {
+    $clauses = ['1=1'];
+    $values = [];
+    $search = mb_substr(param($input,'q'),0,120);
+    if ($search !== '') {
+        $term = '%' . strtr($search,['!'=>'!!','%'=>'!%','_'=>'!_']) . '%';
+        $clauses[] = "(CONCAT_WS(' ',c.first_name,c.last_name,c.company) LIKE ? ESCAPE '!' OR c.email LIKE ? ESCAPE '!' OR c.secondary_email LIKE ? ESCAPE '!' OR c.mobile LIKE ? ESCAPE '!' OR c.telephone LIKE ? ESCAPE '!')";
+        array_push($values,$term,$term,$term,$term,$term);
+    }
+    $type = match ($page) { 'buyers'=>'Buyer','suppliers'=>'Supplier',default=>param($input,'classification') };
+    if (in_array($type,['Buyer','Supplier','Both'],true)) {
+        $clauses[] = $type === 'Both' ? 'c.classification=?' : "c.classification IN (?,'Both')";
+        $values[] = $type;
+    }
+    foreach ([
+        'country'=>'c.country=?',
+        'employee'=>'c.created_by=?',
+        'conference'=>'EXISTS(SELECT 1 FROM contact_conferences cc WHERE cc.contact_id=c.id AND cc.conference_id=?)',
+        'status'=>'EXISTS(SELECT 1 FROM followups f WHERE f.contact_id=c.id AND f.status=?)',
+        'from'=>'c.created_at>=?',
+        'to'=>"c.created_at<=CONCAT(?,' 23:59:59.999999')"
+    ] as $key=>$clause) {
+        $value = param($input,$key);
+        if ($value === '') continue;
+        if (in_array($key,['from','to'],true) && !validDay($value)) {
+            $clauses[] = '1=0';
+            continue;
+        }
+        if (in_array($key,['employee','conference'],true) && !idValue($value)) {
+            $clauses[] = '1=0';
+            continue;
+        }
+        $clauses[] = $clause;
+        $values[] = $value;
+    }
+    $grade = idValue($input['grade'] ?? null);
+    $category = idValue($input['category'] ?? null);
+    $metal = idValue($input['metal'] ?? null);
+    if ($grade || $category || $metal) {
+        $direction = match ($type) { 'Buyer'=>'Buying','Supplier'=>'Selling',default=>null };
+        $product = 'EXISTS(SELECT 1 FROM contact_products cp JOIN grades g ON g.id=cp.grade_id JOIN grade_categories gc ON gc.grade_id=g.id WHERE cp.contact_id=c.id';
+        if ($grade) { $product .= ' AND g.id=?'; $values[] = $grade; }
+        if ($category) { $product .= ' AND gc.category_id=?'; $values[] = $category; }
+        if ($metal) { $product .= ' AND g.metal_id=?'; $values[] = $metal; }
+        if ($direction) { $product .= ' AND cp.direction=?'; $values[] = $direction; }
+        $product .= ')';
+        if (!$grade) {
+            $product .= ' OR EXISTS(SELECT 1 FROM contact_categories cc JOIN product_categories p ON p.id=cc.category_id WHERE cc.contact_id=c.id';
+            if ($category) { $product .= ' AND cc.category_id=?'; $values[] = $category; }
+            if ($metal) { $product .= ' AND p.metal_id=?'; $values[] = $metal; }
+            if ($direction) { $product .= ' AND cc.direction=?'; $values[] = $direction; }
+            $product .= ')';
+        }
+        if (!$grade && !$category) {
+            $product .= ' OR EXISTS(SELECT 1 FROM contact_metals cm WHERE cm.contact_id=c.id AND cm.metal_id=?';
+            $values[] = $metal;
+            if ($direction) { $product .= ' AND cm.direction=?'; $values[] = $direction; }
+            $product .= ')';
+        }
+        $clauses[] = '(' . $product . ')';
+    }
+    return [implode(' AND ',$clauses),$values];
+}
+function filterForm(string $page): void {
+    echo '<form class="panel form filters" action="index.php"><input type="hidden" name="page" value="' . e($page) . '"><div class="form-grid">';
+    field('q','Name, company, email or phone',param($_GET,'q'));
+    if (!in_array($page,['buyers','suppliers'],true)) selectField('classification','Buyer or supplier',enums(['Buyer','Supplier','Both']),param($_GET,'classification'),false,'All');
+    selectField('metal','Metal',options('SELECT id,name FROM metals ORDER BY name'),param($_GET,'metal'),false,'All');
+    selectField('category','Product category',categoryOptions(),param($_GET,'category'),false,'All');
+    selectField('grade','Grade',gradeOptions(),param($_GET,'grade'),false,'All');
+    selectField('country','Country',options("SELECT DISTINCT country,country FROM contacts WHERE country<>'' ORDER BY country"),param($_GET,'country'),false,'All');
+    selectField('conference','Conference',options('SELECT id,name FROM conferences ORDER BY name'),param($_GET,'conference'),false,'All');
+    selectField('employee','Created by',options('SELECT id,name FROM employees ORDER BY name'),param($_GET,'employee'),false,'All');
+    selectField('status','Follow-up status',enums(STATUSES),param($_GET,'status'),false,'All');
+    field('from','Created from',param($_GET,'from'),'date');
+    field('to','Created through',param($_GET,'to'),'date');
+    echo '</div><div class="actions"><button>Apply filters</button>';
+    buttonLink('Clear',$page,[],true);
+    $export = array_intersect_key($_GET,array_flip(['q','classification','metal','category','grade','country','conference','employee','status','from','to']));
+    buttonLink('Download CSV','export',['source'=>$page]+$export,true);
+    echo '</div></form>';
+}
+function contactList(string $page): void {
+    [$where,$params] = contactFilter($_GET,$page);
+    $count = (int)scalar("SELECT COUNT(*) FROM contacts c WHERE $where",$params);
+    $pageNumber = min(max(1,idValue($_GET['p'] ?? null)),max(1,(int)ceil($count/30)));
+    $offset = ($pageNumber-1)*30;
+    $records = rows("SELECT c.*,e.name AS employee FROM contacts c JOIN employees e ON e.id=c.created_by WHERE $where ORDER BY c.id DESC LIMIT 30 OFFSET $offset",$params);
+    headPage(match($page){'buyers'=>'Buyers','suppliers'=>'Suppliers',default=>'Contacts'},$page);
+    echo '<div class="actions">';
+    buttonLink('Add contact','contact');
+    buttonLink('Scan card','scan',[],true);
+    echo '</div>';
+    filterForm($page);
+    echo '<p class="muted">' . e($count) . ' matching contacts</p>';
+    contactsTable($records);
+    if ($count > 30) {
+        $base = $_GET;
+        unset($base['page'],$base['p']);
+        echo '<div class="actions">';
+        if ($pageNumber > 1) buttonLink('Previous',$page,['p'=>$pageNumber-1]+$base,true);
+        if ($pageNumber * 30 < $count) buttonLink('Next',$page,['p'=>$pageNumber+1]+$base,true);
+        echo '</div>';
+    }
+    endPage();
+}
+function contactsTable(array $records): void {
+    table(['Contact','Company','Classification','Country','Created by','Date added'],$records,fn($c)=>[
+        linkTo(contactName($c),'contact',['id'=>$c['id']]),e($c['company']),e($c['classification']),
+        e($c['country']),e($c['employee']),e(substr($c['created_at'],0,10))
+    ]);
+}
+function uploadedCard(string $key): ?array {
+    $file = $_FILES[$key] ?? [];
+    if (!$file || ($file['error'] ?? null) === UPLOAD_ERR_NO_FILE) return null;
+    if (($file['error'] ?? null) !== UPLOAD_ERR_OK || $file['size'] < 1 || $file['size'] > CARD_LIMIT || !is_uploaded_file($file['tmp_name'])) {
+        throw new InputError('Use an image up to 4 MiB for each side.');
+    }
+    $mime = (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']);
+    $size = @getimagesize($file['tmp_name']);
+    if (!$size || !in_array($mime,['image/jpeg','image/png','image/webp'],true) || $size['mime'] !== $mime || $size[0]*$size[1] > 40000000) {
+        throw new InputError('Choose a valid JPEG, PNG or WebP image up to 40 megapixels.');
+    }
+    $image = file_get_contents($file['tmp_name']);
+    if ($image === false || strlen($image) !== $file['size']) throw new InputError('The uploaded file could not be read.');
+    return ['mime'=>$mime,'image'=>$image];
+}
+function serveCard(): never {
+    $card = record('cards',idValue($_GET['id'] ?? null));
+    header('Content-Type: ' . $card['mime']);
+    header('Content-Disposition: inline; filename="visiting-card.' . match($card['mime']) {'image/jpeg'=>'jpg','image/png'=>'png',default=>'webp'} . '"');
+    echo $card['image'];
+    exit;
+}
+function possibleDuplicates(array $data, int $id): array {
+    $conditions = [];
+    $params = [$id];
+    foreach (array_unique(array_filter([$data['email'],$data['secondary_email']])) as $email) {
+        $conditions[] = '(email=? OR secondary_email=?)';
+        array_push($params,$email,$email);
+    }
+    if ($data['company'] !== '') {
+        $conditions[] = 'company=?';
+        $params[] = $data['company'];
+    }
+    foreach (array_unique(array_filter([$data['telephone'],$data['mobile'],$data['whatsapp']])) as $phone) {
+        $digits = preg_replace('/\D/','',$phone);
+        if (strlen($digits) < 6) continue;
+        $conditions[] = "(REGEXP_REPLACE(telephone,'[^0-9]','')=? OR REGEXP_REPLACE(mobile,'[^0-9]','')=? OR REGEXP_REPLACE(whatsapp,'[^0-9]','')=?)";
+        array_push($params,$digits,$digits,$digits);
+    }
+    if (!$conditions) return [];
+    return rows('SELECT id,first_name,last_name,company,email,mobile FROM contacts WHERE id<>? AND (' . implode(' OR ',$conditions) . ') ORDER BY id DESC LIMIT 12',$params);
+}
+function contactEditor(string $page): void {
+    global $me;
+    $id = idValue($_GET['id'] ?? null);
+    $contact = $id ? record('contacts',$id) : [];
+    $error = null;
+    $duplicates = [];
+    $sides = ['front'=>'Front','back'=>'Back'];
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        try {
+            $data = [];
+            foreach (CONTACT_FIELDS as $key=>[, $length,$kind]) $data[$key] = $kind === 'email' ? emailValue($key) : value($key,$length);
+            if (contactName($data) === '') throw new InputError('Enter a name or company.');
+            if ($data['mobile'] !== '' && (!preg_match('/^\+[1-9][0-9 ()-]*$/D',$data['mobile']) || !preg_match('/^[1-9][0-9]{6,14}$/D',preg_replace('/\D/','',$data['mobile'])))) throw new InputError('Enter the mobile number with + and a country code.');
+            $data['classification'] = choice('classification',['Buyer','Supplier','Both']);
+            $duplicates = possibleDuplicates($data,$id);
+            if ($duplicates && param($_POST,'confirm_duplicate') !== '1') throw new InputError('Review possible duplicates before saving. Re-select card images if needed.');
+            $images = [];
+            foreach ($sides as $key=>$side) {
+                $image = uploadedCard($key);
+                if ($image) $images[$side] = $image;
+            }
+            $saved = atomic(function () use ($data,$id,$me,$images): int {
+                if ($id) {
+                    $locked = row('SELECT revision FROM contacts WHERE id=? FOR UPDATE',[$id]);
+                    if ((string)($locked['revision'] ?? '') !== param($_POST,'revision')) throw new InputError('This contact changed. Reload it before editing.');
+                }
+                $allowed = gradeOptions(true);
+                $old = $id ? rows('SELECT grade_id,direction FROM contact_products WHERE contact_id=?',[$id]) : [];
+                $activeMetals = options('SELECT id,name FROM metals WHERE active=1');
+                $oldMetals = $id ? rows('SELECT metal_id,direction FROM contact_metals WHERE contact_id=?',[$id]) : [];
+                $activeCategories = categoryOptions(true);
+                $oldCategories = $id ? rows('SELECT category_id,direction FROM contact_categories WHERE contact_id=?',[$id]) : [];
+                foreach (['Buying'=>'buying','Selling'=>'selling'] as $direction=>$key) {
+                    $items = selectedIds($key);
+                    $validDirection = $data['classification'] === 'Both' || $data['classification'] === ($direction === 'Buying' ? 'Buyer' : 'Supplier');
+                    $metalIds = selectedIds($key . '_metals');
+                    $categoryIds = selectedIds($key . '_categories');
+                    if (!$validDirection && ($items || $metalIds || $categoryIds)) throw new InputError('Product interests must match the contact classification.');
+                    foreach ($items as $grade) {
+                        if (!isset($allowed[$grade]) && !in_array(['grade_id'=>$grade,'direction'=>$direction],$old)) throw new InputError('Choose active grades for new product interests.');
+                    }
+                    foreach ($metalIds as $metalId) {
+                        if (!isset($activeMetals[$metalId]) && !in_array(['metal_id'=>$metalId,'direction'=>$direction],$oldMetals)) throw new InputError('Choose active metals for new interests.');
+                    }
+                    foreach ($categoryIds as $categoryId) {
+                        if (!isset($activeCategories[$categoryId]) && !in_array(['category_id'=>$categoryId,'direction'=>$direction],$oldCategories)) throw new InputError('Choose active categories for new product interests.');
+                    }
+                    $categories[$direction] = $categoryIds;
+                    $metals[$direction] = $metalIds;
+                    $products[$direction] = $items;
+                }
+                $values = $data + ['updated_by'=>$me['id'],'updated_at'=>(new DateTimeImmutable())->format('Y-m-d H:i:s.u')];
+                if ($id) $values['revision'] = (int)$locked['revision'] + 1;
+                if (!$id) $values['created_by'] = $me['id'];
+                $saved = save('contacts',$values,$id);
+                lookupCompany($values['company']);
+                query('DELETE FROM contact_categories WHERE contact_id=?',[$saved]);
+                foreach ($categories as $direction=>$items) foreach ($items as $categoryId) {
+                    save('contact_categories',['contact_id'=>$saved,'category_id'=>$categoryId,'direction'=>$direction]);
+                }
+                query('DELETE FROM contact_metals WHERE contact_id=?',[$saved]);
+                query('DELETE FROM contact_products WHERE contact_id=?',[$saved]);
+                query('DELETE FROM contact_conferences WHERE contact_id=?',[$saved]);
+                foreach ($metals as $direction=>$items) foreach ($items as $metalId) {
+                    save('contact_metals',['contact_id'=>$saved,'metal_id'=>$metalId,'direction'=>$direction]);
+                }
+                foreach ($products as $direction=>$items) foreach ($items as $grade) {
+                    save('contact_products',['contact_id'=>$saved,'grade_id'=>$grade,'direction'=>$direction]);
+                }
+                foreach (selectedIds('conferences') as $conference) {
+                    record('conferences',$conference);
+                    save('contact_conferences',['contact_id'=>$saved,'conference_id'=>$conference]);
+                }
+                foreach ($images as $side=>$image) {
+                    query('INSERT INTO cards(contact_id,side,mime,image,uploaded_by) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE mime=?,image=?,uploaded_by=?,created_at=CURRENT_TIMESTAMP',
+                        [$saved,$side,$image['mime'],$image['image'],$me['id'],$image['mime'],$image['image'],$me['id']]);
+                }
+                audit($images ? ($id ? 'updated with card' : 'created with card') : ($id ? 'updated' : 'created'),'contact',$saved);
+                return $saved;
+            });
+            $_SESSION['flash'] = 'Contact saved.';
+            go('contact',['id'=>$saved]);
+        } catch (InputError $exception) { $error = $exception->getMessage(); }
+    }
+    headPage($id ? contactName($contact) : ($page === 'scan' ? 'Scan visiting card' : 'Add contact'),$page === 'scan' ? 'scan' : 'contacts');
+    showError($error);
+    if ($id) {
+        $creator = record('employees',(int)$contact['created_by']);
+        echo '<p class="muted">Added by ' . e($creator['name']) . ' on ' . e($contact['created_at']) . ' · Updated ' . e($contact['updated_at']) . ' IST</p><div class="actions">';
+        buttonLink('Schedule meeting','meeting',['contact'=>$id],true);
+        buttonLink('Relationship timeline','relationships',['contact'=>$id],true);
+        buttonLink('Record interaction','interaction',['contact'=>$id],true);
+        buttonLink('Draft email','mail-compose',['contact'=>$id],true);
+        buttonLink('Add opportunity','opportunity',['contact'=>$id]);
+        buttonLink('Schedule follow-up','followup',['contact'=>$id],true);
+        buttonLink('Follow-up history','followups',['contact'=>$id],true);
+        buttonLink('Opportunities','opportunities',['contact'=>$id],true);
+        echo '</div><div class="card-images">';
+        foreach (rows('SELECT id,side FROM cards WHERE contact_id=? ORDER BY side DESC',[$id]) as $card) {
+            echo '<a href="' . e(url('card',['id'=>$card['id']])) . '"><img alt="' . e($card['side']) . ' of visiting card" src="' . e(url('card',['id'=>$card['id']])) . '"></a>';
+        }
+        echo '</div>';
+    }
+    if ($page === 'scan') {
+        echo '<div class="actions">';
+        buttonLink('Camera','scan',[],isset($_GET['upload']));
+        buttonLink('Upload existing images','scan',['upload'=>1],!isset($_GET['upload']));
+        echo '</div>';
+    }
+    formStart($page,($id ? ['id'=>$id] : []) + (isset($_GET['upload']) ? ['upload'=>1] : []),true);
+    if ($id) echo '<input type="hidden" name="revision" value="' . e(param($_POST,'revision') ?: $contact['revision']) . '">';
+    echo '<h2>Visiting card images</h2><div class="form-grid">';
+    foreach ($sides as $key=>$side) field($key,$side . ' image','','file');
+    echo '</div><div class="actions"><button type="button" class="quiet" id="ocr-button">Read card images</button><button type="button" class="quiet" id="ocr-ai" data-action="index.php?page=ai-action" hidden>Improve extraction with OpenAI</button><span id="ocr-status" role="status"></span></div>';
+    echo '<details id="ocr-result" hidden><summary>Recognized text</summary><pre></pre></details><h2>Contact information</h2><div class="form-grid">';
+    foreach (CONTACT_FIELDS as $key=>[$label,$length,$kind]) field($key,$label,$contact[$key] ?? '',$kind,false,$length);
+    selectField('classification','Classification',enums(['Buyer','Supplier','Both']),$contact['classification'] ?? 'Buyer');
+    echo '</div><h2>Business interests</h2><p class="muted">Select metals and grades in the appropriate buying or selling lists. Each grade shows its metal and category.</p><div class="form-grid">';
+    $activeGrades = gradeOptions(true);
+    $allGrades = gradeOptions();
+    $allMetals = options("SELECT id,CONCAT(name,IF(active,'',' (inactive)')) FROM metals ORDER BY name");
+    $activeMetals = options('SELECT id,name FROM metals WHERE active=1 ORDER BY name');
+    foreach (['Buying'=>'buying','Selling'=>'selling'] as $direction=>$key) {
+        $currentMetals = array_column(rows('SELECT metal_id FROM contact_metals WHERE contact_id=? AND direction=?',[$id,$direction]),'metal_id');
+        selectField($key . '_metals',$direction . ' metals',$activeMetals + array_intersect_key($allMetals,array_flip($currentMetals)),$currentMetals,true);
+        $currentCategories = array_column(rows('SELECT category_id FROM contact_categories WHERE contact_id=? AND direction=?',[$id,$direction]),'category_id');
+        selectField($key . '_categories',$direction . ' product categories',categoryOptions(true) + array_intersect_key(categoryOptions(),array_flip($currentCategories)),$currentCategories,true);
+        $current = array_column(rows('SELECT grade_id FROM contact_products WHERE contact_id=? AND direction=?',[$id,$direction]),'grade_id');
+        selectField($key,$direction . ' grades',$activeGrades + array_intersect_key($allGrades,array_flip($current)),$current,true);
+    }
+    selectField('conferences','Conferences',options('SELECT id,name FROM conferences ORDER BY start_date DESC'),array_column(rows('SELECT conference_id FROM contact_conferences WHERE contact_id=?',[$id]),'conference_id'),true);
+    echo '</div>';
+    if ($duplicates) {
+        echo '<div class="notice"><strong>Possible duplicates</strong><ul>';
+        foreach ($duplicates as $duplicate) echo '<li>' . linkTo(contactName($duplicate) . ' · ' . $duplicate['company'] . ' · ' . $duplicate['email'],'contact',['id'=>$duplicate['id']]) . '</li>';
+        echo '</ul><label class="check"><input type="checkbox" name="confirm_duplicate" value="1" required> Save this as a separate contact</label></div>';
+    }
+    echo '<div class="actions"><button>Save contact</button></div></form>';
+    endPage();
+}

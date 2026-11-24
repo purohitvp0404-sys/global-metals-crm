@@ -1,0 +1,10 @@
+{
+  "Aluminium": ["UBC","Taint/Tabor","Twitch","Tense","Tread","Troma","Taldon","Zorba","Extrusion Scrap","Wheel Scrap","ADC12","LM24","LM6","Aluminium Alloy Ingots","Aluminium Wire Rods","De-ox Cubes","Notch Bars","Shots"],
+  "Copper": ["Millberry","Berry","Birch/Cliff","Candy","Druid","Copper Cathodes","Copper Wire Scrap","Copper Ingots"],
+  "Brass": ["Honey","Night","Brass Turnings","Brass Scrap","Brass Ingots"],
+  "Zinc": ["Zinc Scrap","Zinc Die Cast","Zinc Dross","Zinc Ash","Zinc Ingots"],
+  "Lead": ["Battery Scrap","Lead Scrap","Refined Lead","Lead Ingots","Lead Alloys"],
+  "Stainless Steel": ["SS 201","SS 202","SS 304","SS 316","SS 410","SS 430","Stainless Steel Turnings"],
+  "Alloy Steel": ["Tool Steel","High Speed Steel","Chrome Moly Steel","Nickel Alloy Steel"],
+  "Other Metals": []
+}

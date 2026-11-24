@@ -1,0 +1,8 @@
+DirectoryIndex index.php
+<IfModule mod_headers.c>
+Header always set X-Content-Type-Options "nosniff"
+</IfModule>
+<IfModule mod_mime.c>
+AddType application/wasm .wasm
+AddType application/gzip .gz
+</IfModule>
