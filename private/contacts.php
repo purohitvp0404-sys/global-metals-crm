@@ -278,18 +278,31 @@ function contactEditor(string $page): void {
         }
         echo '</div>';
     }
-    if ($page === 'scan') {
-        echo '<div class="actions">';
-        buttonLink('Camera','scan',[],isset($_GET['upload']));
-        buttonLink('Upload existing images','scan',['upload'=>1],!isset($_GET['upload']));
-        echo '</div>';
-    }
-    formStart($page,($id ? ['id'=>$id] : []) + (isset($_GET['upload']) ? ['upload'=>1] : []),true);
+    formStart($page,($id ? ['id'=>$id] : []),true);
     if ($id) echo '<input type="hidden" name="revision" value="' . e(param($_POST,'revision') ?: $contact['revision']) . '">';
-    echo '<h2>Visiting card images</h2><div class="form-grid">';
-    foreach ($sides as $key=>$side) field($key,$side . ' image','','file');
-    echo '</div><div class="actions"><button type="button" class="quiet" id="ocr-button">Read card images</button><button type="button" class="quiet" id="ocr-ai" data-action="index.php?page=ai-action" hidden>Improve extraction with OpenAI</button><span id="ocr-status" role="status"></span></div>';
-    echo '<details id="ocr-result" hidden><summary>Recognized text</summary><pre></pre></details><h2>Contact information</h2><div class="form-grid">';
+    echo '<section id="card-scanner" data-endpoint="' . e(url('ai-action')) . '"><h2>Visiting card images</h2>';
+    echo '<div class="form-grid">';
+    foreach (['front'=>'Front','back'=>'Back'] as $key=>$side) {
+        echo '<fieldset class="card-side" data-side="' . e($key) . '"><legend>' . e($side) . ' side</legend>';
+        echo '<label>Choose a photo<input type="file" name="' . e($key) . '" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif"></label>';
+        echo '<input type="file" data-camera accept="image/*" capture="environment" hidden><div class="actions">';
+        echo '<button class="quiet" type="button" data-card-action="camera">Take photo</button>';
+        echo '<button class="quiet" type="button" data-card-action="rotate" hidden>Rotate</button>';
+        echo '<button class="quiet" type="button" data-card-action="reset" hidden>Reset edits</button>';
+        echo '<button class="quiet" type="button" data-card-action="clear" hidden>Remove photo</button></div>';
+        echo '<canvas class="card-preview" aria-label="' . e($side) . ' image preview" hidden></canvas>';
+        echo '<details data-crop hidden><summary>Crop photo</summary><div class="crop-grid">';
+        foreach (['top','bottom','left','right'] as $edge) {
+            echo '<label>Trim ' . e($edge) . '<input type="range" data-edge="' . e($edge) . '" min="0" max="40" value="0"></label>';
+        }
+        echo '</div></details><p class="muted" data-card-status role="status"></p></fieldset>';
+    }
+    echo '</div><label class="check"><input type="checkbox" id="vision-consent"> I agree to send the prepared photos to OpenAI for extraction.</label>';
+    echo '<div class="actions"><button type="button" id="vision-button">Extract with OpenAI</button><button type="button" class="quiet" id="ocr-button">Use device OCR</button></div>';
+    echo '<p id="ocr-status" role="status"></p><div id="card-suggestions" hidden></div>';
+    echo '<details id="ocr-result" hidden><summary>Raw OCR text</summary><pre></pre></details></section>';
+    echo '<script type="module" src="assets/card-scanner.js?v=1.0.1"></script>';
+    echo '<h2>Contact information</h2><div class="form-grid">';
     foreach (CONTACT_FIELDS as $key=>[$label,$length,$kind]) field($key,$label,$contact[$key] ?? '',$kind,false,$length);
     selectField('classification','Classification',enums(['Buyer','Supplier','Both']),$contact['classification'] ?? 'Buyer');
     echo '</div><h2>Business interests</h2><p class="muted">Select metals and grades in the appropriate buying or selling lists. Each grade shows its metal and category.</p><div class="form-grid">';

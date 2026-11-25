@@ -1,7 +1,7 @@
 <?php
 function headPage(string $title, string $section = ''): void {
     global $me;
-    echo '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>' . e($title) . ' | Global Metals CRM</title><meta name="theme-color" content="#102740"><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="assets/icon-192.png"><link rel="stylesheet" href="assets/app.css"><script defer src="assets/app.js"></script><body>';
+    echo '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>' . e($title) . ' | Global Metals CRM</title><meta name="theme-color" content="#102740"><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="assets/icon-192.png"><link rel="stylesheet" href="assets/app.css?v=1.0.1"><script defer src="assets/app.js?v=1.0.1"></script><body>';
     if ($me) {
         $navigation = ['dashboard'=>'Dashboard','scan'=>'Scan Visiting Card','contacts'=>'Contacts','buyers'=>'Buyers','suppliers'=>'Suppliers','opportunities'=>'Opportunities','conferences'=>'Conferences','meetings'=>'Meetings','relationships'=>'Relationship history','mail'=>'Email','followups'=>'Follow-ups','master'=>'Product master','employees'=>'Employees','reports'=>'Reports','integrations'=>'Integrations','settings'=>'Settings'];
         echo '<aside class="rail"><a class="brand" href="' . e(url('dashboard')) . '"><span>GM</span><strong>GLOBAL METALS<small>CONTACT CRM</small></strong></a><nav aria-label="Main navigation">';
@@ -65,7 +65,18 @@ function field(string $key, string $label, mixed $initial = '', string $type = '
 function selectField(string $key, string $label, array $options, mixed $selected = '', bool $multi = false, ?string $blank = null): void {
     if ($_SERVER['REQUEST_METHOD'] === 'POST') $selected = $_POST[$key] ?? ($multi ? [] : $selected);
     $chosen = array_map('strval', array_filter((array)$selected, 'is_scalar'));
-    echo '<label>' . e($label) . '<select name="' . e($key) . ($multi ? '[]" multiple size="6"' : '"') . '>';
+    if ($multi) {
+        echo '<details class="multi-picker"><summary>' . e($label) . ' <span data-selection-count>' . count($chosen) . ' selected</span></summary>';
+        echo '<label class="picker-search" hidden>Filter choices<input type="search" autocomplete="off"></label><div class="picker-options">';
+        foreach ($options as $id=>$name) {
+            echo '<label class="check"><input type="checkbox" name="' . e($key) . '[]" value="' . e($id) . '"' .
+                (in_array((string)$id,$chosen,true) ? ' checked' : '') . '><span>' . e($name) . '</span></label>';
+        }
+        if (!$options) echo '<p class="muted">No choices available.</p>';
+        echo '</div></details>';
+        return;
+    }
+    echo '<label>' . e($label) . '<select name="' . e($key)  . '">';
     if ($blank !== null) echo '<option value="">' . e($blank) . '</option>';
     foreach ($options as $id=>$name) {
         echo '<option value="' . e($id) . '"' . (in_array((string)$id,$chosen,true) ? ' selected' : '') . '>' . e($name) . '</option>';
@@ -77,7 +88,7 @@ function options(string $sql, array $params = []): array {
 }
 function enums(array $values): array { return array_combine($values,$values); }
 function table(array $headers, iterable $records, callable $render): void {
-    echo '<div class="table-wrap"><table><thead><tr>';
+    echo '<div class="table-wrap" tabindex="0" role="region" aria-label="Scrollable results"><table><thead><tr>';
     foreach ($headers as $header) echo '<th scope="col">' . e($header) . '</th>';
     echo '</tr></thead><tbody>';
     $empty = true;
