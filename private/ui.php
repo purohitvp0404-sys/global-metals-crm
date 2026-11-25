@@ -1,9 +1,9 @@
 <?php
 function headPage(string $title, string $section = ''): void {
     global $me;
-    echo '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>' . e($title) . ' | Global Metals CRM</title><meta name="theme-color" content="#102740"><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="assets/icon-192.png"><link rel="stylesheet" href="assets/app.css?v=1.0.1"><script defer src="assets/app.js?v=1.0.1"></script><body>';
+    echo '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>' . e($title) . ' | Global Metals CRM</title><meta name="theme-color" content="#102740"><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="assets/icon-192.png"><link rel="stylesheet" href="assets/app.css?v=1.0.1"><script defer src="assets/app.js?v=1.0.2"></script><body>';
     if ($me) {
-        $navigation = ['dashboard'=>'Dashboard','scan'=>'Scan Visiting Card','contacts'=>'Contacts','buyers'=>'Buyers','suppliers'=>'Suppliers','opportunities'=>'Opportunities','conferences'=>'Conferences','meetings'=>'Meetings','relationships'=>'Relationship history','mail'=>'Email','followups'=>'Follow-ups','master'=>'Product master','employees'=>'Employees','reports'=>'Reports','integrations'=>'Integrations','settings'=>'Settings'];
+        $navigation = ['dashboard'=>'Dashboard','scan'=>'Scan Visiting Card','contacts'=>'Contacts','buyers'=>'Buyers','suppliers'=>'Suppliers','brokers'=>'Brokers','opportunities'=>'Opportunities','conferences'=>'Conferences','meetings'=>'Meetings','relationships'=>'Relationship history','mail'=>'Email','followups'=>'Follow-ups','master'=>'Product master','employees'=>'Employees','reports'=>'Reports','integrations'=>'Integrations','settings'=>'Settings'];
         echo '<aside class="rail"><a class="brand" href="' . e(url('dashboard')) . '"><span>GM</span><strong>GLOBAL METALS<small>CONTACT CRM</small></strong></a><nav aria-label="Main navigation">';
         foreach ($navigation as $route=>$label) {
             if (in_array($route, ['master','employees','integrations'], true) && $me['role'] !== 'Admin') continue;
@@ -62,7 +62,7 @@ function field(string $key, string $label, mixed $initial = '', string $type = '
     }
     echo '</label>';
 }
-function selectField(string $key, string $label, array $options, mixed $selected = '', bool $multi = false, ?string $blank = null): void {
+function selectField(string $key, string $label, array $options, mixed $selected = '', bool $multi = false, ?string $blank = null, array $metadata = []): void {
     if ($_SERVER['REQUEST_METHOD'] === 'POST') $selected = $_POST[$key] ?? ($multi ? [] : $selected);
     $chosen = array_map('strval', array_filter((array)$selected, 'is_scalar'));
     if ($multi) {
@@ -70,7 +70,9 @@ function selectField(string $key, string $label, array $options, mixed $selected
         echo '<label class="picker-search" hidden>Filter choices<input type="search" autocomplete="off"></label><div class="picker-options">';
         foreach ($options as $id=>$name) {
             echo '<label class="check"><input type="checkbox" name="' . e($key) . '[]" value="' . e($id) . '"' .
-                (in_array((string)$id,$chosen,true) ? ' checked' : '') . '><span>' . e($name) . '</span></label>';
+                (in_array((string)$id,$chosen,true) ? ' checked' : '') .
+                (isset($metadata[$id]['metal']) ? ' data-parent-metal="' . e($metadata[$id]['metal']) . '"' : '') .
+                (isset($metadata[$id]['category']) ? ' data-parent-category="' . e($metadata[$id]['category']) . '"' : '') . '><span>' . e($name) . '</span></label>';
         }
         if (!$options) echo '<p class="muted">No choices available.</p>';
         echo '</div></details>';

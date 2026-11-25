@@ -8,6 +8,34 @@ const CONTACT_FIELDS = [
     'address'=>['Address',500,'textarea'], 'city'=>['City',120,'text'],
     'state'=>['State',120,'text'], 'country'=>['Country',120,'text'], 'postal_code'=>['Postal code',30,'text']
 ];
+const CRM_CLASSIFICATIONS = [
+    'Buyer'=>['Buying'], 'Supplier'=>['Selling'], 'Both'=>['Buying','Selling'],
+    'Broker'=>['Brokerage'], 'Buyer and Broker'=>['Buying','Brokerage'],
+    'Supplier and Broker'=>['Selling','Brokerage'], 'Buyer, Supplier and Broker'=>['Buying','Selling','Brokerage']
+];
+const CRM_DIRECTIONS = ['Buying'=>'buying','Selling'=>'selling','Brokerage'=>'brokerage'];
+
+function classificationInput(): string {
+    if (!isset($_POST['roles_present'])) return choice('classification',array_keys(CRM_CLASSIFICATIONS));
+    $roles = $_POST['business_roles'] ?? [];
+    if (!is_array($roles) || count($roles)>3 || array_filter($roles,fn($role)=>!is_string($role) || !isset(CRM_DIRECTIONS[$role]))) throw new InputError('Choose valid business classifications.');
+    $roles = array_values(array_intersect(array_keys(CRM_DIRECTIONS),$roles));
+    return array_search($roles,CRM_CLASSIFICATIONS,true) ?: throw new InputError('Choose at least one business classification.');
+}
+function businessTypes(string $key): array {
+    $raw = value($key,600);
+    $types = array_unique(array_filter(array_map('trim',explode(',',$raw)),fn($type)=>$type!==''));
+    if (count($types)>10) throw new InputError('Enter up to ten business types per role.');
+    foreach ($types as $type) if (mb_strlen($type)>120) throw new InputError('Use up to 120 characters per business type.');
+    return $types;
+}
+function preserveHistoricalProducts(array $selected,array $old,array $available,string $key,string $direction): array {
+    $historical = [];
+    foreach ($old as $entry) {
+        if ($entry['direction'] === $direction && !isset($available[$entry[$key]])) $historical[] = (int)$entry[$key];
+    }
+    return array_values(array_unique([...$selected,...$historical]));
+}
 function contactName(array $contact): string {
     return trim($contact['first_name'] . ' ' . $contact['last_name']) ?: $contact['company'];
 }
@@ -30,10 +58,18 @@ function contactFilter(array $input, string $page = 'contacts'): array {
         $clauses[] = "(CONCAT_WS(' ',c.first_name,c.last_name,c.company) LIKE ? ESCAPE '!' OR c.email LIKE ? ESCAPE '!' OR c.secondary_email LIKE ? ESCAPE '!' OR c.mobile LIKE ? ESCAPE '!' OR c.telephone LIKE ? ESCAPE '!')";
         array_push($values,$term,$term,$term,$term,$term);
     }
-    $type = match ($page) { 'buyers'=>'Buyer','suppliers'=>'Supplier',default=>param($input,'classification') };
-    if (in_array($type,['Buyer','Supplier','Both'],true)) {
-        $clauses[] = $type === 'Both' ? 'c.classification=?' : "c.classification IN (?,'Both')";
-        $values[] = $type;
+    $type = match ($page) { 'buyers'=>'Buyer','suppliers'=>'Supplier','brokers'=>'Broker',default=>param($input,'classification') };
+    $direction = match ($type) { 'Buyer'=>'Buying','Supplier'=>'Selling','Broker'=>'Brokerage',default=>null };
+    if (isset(CRM_CLASSIFICATIONS[$type])) {
+        $classes = $direction ? array_keys(array_filter(CRM_CLASSIFICATIONS,fn($roles)=>in_array($direction,$roles,true))) : [$type];
+        $clauses[] = 'c.classification IN (' . implode(',',array_fill(0,count($classes),'?')) . ')';
+        array_push($values,...$classes);
+    }
+    $businessType = mb_substr(param($input,'business_type'),0,120);
+    if ($businessType !== '') {
+        $clauses[] = 'EXISTS(SELECT 1 FROM contact_business_types bt WHERE bt.contact_id=c.id AND bt.name=?' . ($direction ? ' AND bt.direction=?' : '') . ')';
+        $values[] = $businessType;
+        if ($direction) $values[] = $direction;
     }
     foreach ([
         'country'=>'c.country=?',
@@ -60,24 +96,26 @@ function contactFilter(array $input, string $page = 'contacts'): array {
     $category = idValue($input['category'] ?? null);
     $metal = idValue($input['metal'] ?? null);
     if ($grade || $category || $metal) {
-        $direction = match ($type) { 'Buyer'=>'Buying','Supplier'=>'Selling',default=>null };
-        $product = 'EXISTS(SELECT 1 FROM contact_products cp JOIN grades g ON g.id=cp.grade_id JOIN grade_categories gc ON gc.grade_id=g.id WHERE cp.contact_id=c.id';
+        $product = 'EXISTS(SELECT 1 FROM contact_products cp JOIN grades g ON g.id=cp.grade_id JOIN grade_categories gc ON gc.grade_id=g.id JOIN product_categories p ON p.id=gc.category_id JOIN metals m ON m.id=g.metal_id WHERE cp.contact_id=c.id AND ' . activeProduct('g') . ' AND ' . activeProduct('p') . ' AND ' . activeProduct('m');
         if ($grade) { $product .= ' AND g.id=?'; $values[] = $grade; }
         if ($category) { $product .= ' AND gc.category_id=?'; $values[] = $category; }
         if ($metal) { $product .= ' AND g.metal_id=?'; $values[] = $metal; }
         if ($direction) { $product .= ' AND cp.direction=?'; $values[] = $direction; }
+        if ($businessType !== '' && !$direction) { $product .= ' AND EXISTS(SELECT 1 FROM contact_business_types bt WHERE bt.contact_id=c.id AND bt.direction=cp.direction AND bt.name=?)'; $values[] = $businessType; }
         $product .= ')';
         if (!$grade) {
-            $product .= ' OR EXISTS(SELECT 1 FROM contact_categories cc JOIN product_categories p ON p.id=cc.category_id WHERE cc.contact_id=c.id';
+            $product .= ' OR EXISTS(SELECT 1 FROM contact_categories cc JOIN product_categories p ON p.id=cc.category_id JOIN metals m ON m.id=p.metal_id WHERE cc.contact_id=c.id AND ' . activeProduct('p') . ' AND ' . activeProduct('m');
             if ($category) { $product .= ' AND cc.category_id=?'; $values[] = $category; }
             if ($metal) { $product .= ' AND p.metal_id=?'; $values[] = $metal; }
             if ($direction) { $product .= ' AND cc.direction=?'; $values[] = $direction; }
+            if ($businessType !== '' && !$direction) { $product .= ' AND EXISTS(SELECT 1 FROM contact_business_types bt WHERE bt.contact_id=c.id AND bt.direction=cc.direction AND bt.name=?)'; $values[] = $businessType; }
             $product .= ')';
         }
         if (!$grade && !$category) {
-            $product .= ' OR EXISTS(SELECT 1 FROM contact_metals cm WHERE cm.contact_id=c.id AND cm.metal_id=?';
+            $product .= ' OR EXISTS(SELECT 1 FROM contact_metals cm JOIN metals m ON m.id=cm.metal_id WHERE cm.contact_id=c.id AND cm.metal_id=? AND ' . activeProduct('m');
             $values[] = $metal;
             if ($direction) { $product .= ' AND cm.direction=?'; $values[] = $direction; }
+            if ($businessType !== '' && !$direction) { $product .= ' AND EXISTS(SELECT 1 FROM contact_business_types bt WHERE bt.contact_id=c.id AND bt.direction=cm.direction AND bt.name=?)'; $values[] = $businessType; }
             $product .= ')';
         }
         $clauses[] = '(' . $product . ')';
@@ -87,10 +125,11 @@ function contactFilter(array $input, string $page = 'contacts'): array {
 function filterForm(string $page): void {
     echo '<form class="panel form filters" action="index.php"><input type="hidden" name="page" value="' . e($page) . '"><div class="form-grid">';
     field('q','Name, company, email or phone',param($_GET,'q'));
-    if (!in_array($page,['buyers','suppliers'],true)) selectField('classification','Buyer or supplier',enums(['Buyer','Supplier','Both']),param($_GET,'classification'),false,'All');
-    selectField('metal','Metal',options('SELECT id,name FROM metals ORDER BY name'),param($_GET,'metal'),false,'All');
-    selectField('category','Product category',categoryOptions(),param($_GET,'category'),false,'All');
-    selectField('grade','Grade',gradeOptions(),param($_GET,'grade'),false,'All');
+    if (!in_array($page,['buyers','suppliers','brokers'],true)) selectField('classification','Business classification',enums(array_keys(CRM_CLASSIFICATIONS)),param($_GET,'classification'),false,'All');
+    field('business_type','Business type',param($_GET,'business_type'));
+    selectField('metal','Metal name',metalOptions(),param($_GET,'metal'),false,'All');
+    selectField('category','Product category',categoryOptions(true),param($_GET,'category'),false,'All');
+    selectField('grade','Grade',gradeOptions(true),param($_GET,'grade'),false,'All');
     selectField('country','Country',options("SELECT DISTINCT country,country FROM contacts WHERE country<>'' ORDER BY country"),param($_GET,'country'),false,'All');
     selectField('conference','Conference',options('SELECT id,name FROM conferences ORDER BY name'),param($_GET,'conference'),false,'All');
     selectField('employee','Created by',options('SELECT id,name FROM employees ORDER BY name'),param($_GET,'employee'),false,'All');
@@ -99,7 +138,7 @@ function filterForm(string $page): void {
     field('to','Created through',param($_GET,'to'),'date');
     echo '</div><div class="actions"><button>Apply filters</button>';
     buttonLink('Clear',$page,[],true);
-    $export = array_intersect_key($_GET,array_flip(['q','classification','metal','category','grade','country','conference','employee','status','from','to']));
+    $export = array_intersect_key($_GET,array_flip(['q','classification','business_type','metal','category','grade','country','conference','employee','status','from','to']));
     buttonLink('Download CSV','export',['source'=>$page]+$export,true);
     echo '</div></form>';
 }
@@ -109,7 +148,7 @@ function contactList(string $page): void {
     $pageNumber = min(max(1,idValue($_GET['p'] ?? null)),max(1,(int)ceil($count/30)));
     $offset = ($pageNumber-1)*30;
     $records = rows("SELECT c.*,e.name AS employee FROM contacts c JOIN employees e ON e.id=c.created_by WHERE $where ORDER BY c.id DESC LIMIT 30 OFFSET $offset",$params);
-    headPage(match($page){'buyers'=>'Buyers','suppliers'=>'Suppliers',default=>'Contacts'},$page);
+    headPage(match($page){'buyers'=>'Buyers','suppliers'=>'Suppliers','brokers'=>'Brokers',default=>'Contacts'},$page);
     echo '<div class="actions">';
     buttonLink('Add contact','contact');
     buttonLink('Scan card','scan',[],true);
@@ -188,7 +227,7 @@ function contactEditor(string $page): void {
             foreach (CONTACT_FIELDS as $key=>[, $length,$kind]) $data[$key] = $kind === 'email' ? emailValue($key) : value($key,$length);
             if (contactName($data) === '') throw new InputError('Enter a name or company.');
             if ($data['mobile'] !== '' && (!preg_match('/^\+[1-9][0-9 ()-]*$/D',$data['mobile']) || !preg_match('/^[1-9][0-9]{6,14}$/D',preg_replace('/\D/','',$data['mobile'])))) throw new InputError('Enter the mobile number with + and a country code.');
-            $data['classification'] = choice('classification',['Buyer','Supplier','Both']);
+            $data['classification'] = classificationInput();
             $duplicates = possibleDuplicates($data,$id);
             if ($duplicates && param($_POST,'confirm_duplicate') !== '1') throw new InputError('Review possible duplicates before saving. Re-select card images if needed.');
             $images = [];
@@ -203,16 +242,17 @@ function contactEditor(string $page): void {
                 }
                 $allowed = gradeOptions(true);
                 $old = $id ? rows('SELECT grade_id,direction FROM contact_products WHERE contact_id=?',[$id]) : [];
-                $activeMetals = options('SELECT id,name FROM metals WHERE active=1');
+                $activeMetals = metalOptions();
                 $oldMetals = $id ? rows('SELECT metal_id,direction FROM contact_metals WHERE contact_id=?',[$id]) : [];
                 $activeCategories = categoryOptions(true);
                 $oldCategories = $id ? rows('SELECT category_id,direction FROM contact_categories WHERE contact_id=?',[$id]) : [];
-                foreach (['Buying'=>'buying','Selling'=>'selling'] as $direction=>$key) {
+                foreach (CRM_DIRECTIONS as $direction=>$key) {
                     $items = selectedIds($key);
-                    $validDirection = $data['classification'] === 'Both' || $data['classification'] === ($direction === 'Buying' ? 'Buyer' : 'Supplier');
+                    $types[$direction] = isset($_POST['roles_present']) ? businessTypes($key . '_types') : null;
+                    $validDirection = in_array($direction,CRM_CLASSIFICATIONS[$data['classification']],true);
                     $metalIds = selectedIds($key . '_metals');
                     $categoryIds = selectedIds($key . '_categories');
-                    if (!$validDirection && ($items || $metalIds || $categoryIds)) throw new InputError('Product interests must match the contact classification.');
+                    if (!$validDirection && ($items || $metalIds || $categoryIds || $types[$direction])) throw new InputError('Product interests must match the contact classification.');
                     foreach ($items as $grade) {
                         if (!isset($allowed[$grade]) && !in_array(['grade_id'=>$grade,'direction'=>$direction],$old)) throw new InputError('Choose active grades for new product interests.');
                     }
@@ -222,15 +262,20 @@ function contactEditor(string $page): void {
                     foreach ($categoryIds as $categoryId) {
                         if (!isset($activeCategories[$categoryId]) && !in_array(['category_id'=>$categoryId,'direction'=>$direction],$oldCategories)) throw new InputError('Choose active categories for new product interests.');
                     }
-                    $categories[$direction] = $categoryIds;
-                    $metals[$direction] = $metalIds;
-                    $products[$direction] = $items;
+                    $categories[$direction] = preserveHistoricalProducts($categoryIds,$oldCategories,$activeCategories,'category_id',$direction);
+                    $metals[$direction] = preserveHistoricalProducts($metalIds,$oldMetals,$activeMetals,'metal_id',$direction);
+                    $products[$direction] = preserveHistoricalProducts($items,$old,$allowed,'grade_id',$direction);
                 }
                 $values = $data + ['updated_by'=>$me['id'],'updated_at'=>(new DateTimeImmutable())->format('Y-m-d H:i:s.u')];
                 if ($id) $values['revision'] = (int)$locked['revision'] + 1;
                 if (!$id) $values['created_by'] = $me['id'];
                 $saved = save('contacts',$values,$id);
                 lookupCompany($values['company']);
+                foreach ($types as $direction=>$names) {
+                    if ($names === null) continue;
+                    query('DELETE FROM contact_business_types WHERE contact_id=? AND direction=?',[$saved,$direction]);
+                    foreach ($names as $name) query('INSERT INTO contact_business_types(contact_id,direction,name) VALUES (?,?,?) ON DUPLICATE KEY UPDATE name=name',[$saved,$direction,$name]);
+                }
                 query('DELETE FROM contact_categories WHERE contact_id=?',[$saved]);
                 foreach ($categories as $direction=>$items) foreach ($items as $categoryId) {
                     save('contact_categories',['contact_id'=>$saved,'category_id'=>$categoryId,'direction'=>$direction]);
@@ -304,20 +349,33 @@ function contactEditor(string $page): void {
     echo '<script type="module" src="assets/card-scanner.js?v=1.0.1"></script>';
     echo '<h2>Contact information</h2><div class="form-grid">';
     foreach (CONTACT_FIELDS as $key=>[$label,$length,$kind]) field($key,$label,$contact[$key] ?? '',$kind,false,$length);
-    selectField('classification','Classification',enums(['Buyer','Supplier','Both']),$contact['classification'] ?? 'Buyer');
-    echo '</div><h2>Business interests</h2><p class="muted">Select metals and grades in the appropriate buying or selling lists. Each grade shows its metal and category.</p><div class="form-grid">';
-    $activeGrades = gradeOptions(true);
-    $allGrades = gradeOptions();
-    $allMetals = options("SELECT id,CONCAT(name,IF(active,'',' (inactive)')) FROM metals ORDER BY name");
-    $activeMetals = options('SELECT id,name FROM metals WHERE active=1 ORDER BY name');
-    foreach (['Buying'=>'buying','Selling'=>'selling'] as $direction=>$key) {
-        $currentMetals = array_column(rows('SELECT metal_id FROM contact_metals WHERE contact_id=? AND direction=?',[$id,$direction]),'metal_id');
-        selectField($key . '_metals',$direction . ' metals',$activeMetals + array_intersect_key($allMetals,array_flip($currentMetals)),$currentMetals,true);
-        $currentCategories = array_column(rows('SELECT category_id FROM contact_categories WHERE contact_id=? AND direction=?',[$id,$direction]),'category_id');
-        selectField($key . '_categories',$direction . ' product categories',categoryOptions(true) + array_intersect_key(categoryOptions(),array_flip($currentCategories)),$currentCategories,true);
-        $current = array_column(rows('SELECT grade_id FROM contact_products WHERE contact_id=? AND direction=?',[$id,$direction]),'grade_id');
-        selectField($key,$direction . ' grades',$activeGrades + array_intersect_key($allGrades,array_flip($current)),$current,true);
+    echo '<input type="hidden" name="roles_present" value="1">';
+    $roles = CRM_CLASSIFICATIONS[$contact['classification'] ?? 'Buyer'];
+    selectField('business_roles','Business classification',['Buying'=>'Buyer','Selling'=>'Supplier','Brokerage'=>'Broker'],$roles,true);
+    echo '</div><h2>Business types and product interests</h2>';
+    $categoryParents = options('SELECT id,metal_id FROM product_categories');
+    $gradeParents = [];
+    foreach (rows('SELECT g.id,g.metal_id,gc.category_id FROM grades g JOIN grade_categories gc ON gc.grade_id=g.id') as $item) {
+        $gradeParents[$item['id']] = ['metal'=>$item['metal_id'],'category'=>$item['category_id']];
     }
+    $levels = [
+        ['Metal name','contact_metals','metal_id','_metals',metalOptions(),metalOptions(false),[]],
+        ['Product category','contact_categories','category_id','_categories',categoryOptions(true),categoryOptions(),array_map(fn($metal)=>['metal'=>$metal],$categoryParents)],
+        ['Product grade','contact_products','grade_id','',gradeOptions(true),gradeOptions(),$gradeParents]
+    ];
+    foreach (CRM_DIRECTIONS as $direction=>$key) {
+        echo '<fieldset class="card-side" data-business-role="' . e($direction) . '"><legend>' . e($direction) . '</legend><div class="form-grid">';
+        $types = array_column(rows('SELECT name FROM contact_business_types WHERE contact_id=? AND direction=? ORDER BY name',[$id,$direction]),'name');
+        field($key . '_types','Business types (comma-separated)',implode(', ',$types),'text',false,600);
+        foreach ($levels as [$label,$table,$column,$suffix,$available,$all,$metadata]) {
+            $ids = array_column(rows("SELECT $column FROM $table WHERE contact_id=? AND direction=?",[$id,$direction]),$column);
+            selectField($key . $suffix,$label,$available,$ids,true,null,$metadata);
+            $historical = array_intersect_key($all,array_diff_key(array_flip($ids),$available));
+            if ($historical) echo '<p class="muted">Historical ' . e(strtolower($label)) . ' · ' . e(implode(', ',$historical)) . '</p>';
+        }
+        echo '</div></fieldset>';
+    }
+    echo '<div class="form-grid">';
     selectField('conferences','Conferences',options('SELECT id,name FROM conferences ORDER BY start_date DESC'),array_column(rows('SELECT conference_id FROM contact_conferences WHERE contact_id=?',[$id]),'conference_id'),true);
     echo '</div>';
     if ($duplicates) {

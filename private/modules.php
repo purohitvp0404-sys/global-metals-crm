@@ -4,6 +4,7 @@ function migrateModules(): void {
     foreach (explode(';',file_get_contents(PRIVATE_DIR . '/schema-modules.sql')) as $sql) {
         if (trim($sql) !== '') $db->exec($sql);
     }
+    migrateProductClassification();
     atomic(function (): void {
         foreach (rows('SELECT g.id,g.metal_id,g.name,m.name AS metal FROM grades g JOIN metals m ON m.id=g.metal_id LEFT JOIN grade_categories gc ON gc.grade_id=g.id WHERE gc.grade_id IS NULL ORDER BY g.id') as $grade) {
             $name = $grade['name'];
@@ -22,6 +23,30 @@ function migrateModules(): void {
         query("INSERT INTO companies(name) SELECT DISTINCT company FROM contacts WHERE company<>'' ON DUPLICATE KEY UPDATE name=companies.name");
         query("INSERT INTO crm_options(name,setting) VALUES ('schema_modules','1') ON DUPLICATE KEY UPDATE setting='1'");
     });
+}
+function migrateProductClassification(): void {
+    global $db;
+    foreach (['metals','product_categories','grades'] as $table) {
+        if (!scalar("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name='archived_at'",[$table])) {
+            $db->exec("ALTER TABLE $table ADD archived_at DATETIME NULL");
+        }
+    }
+    $columns = ['contacts'=>'classification','contact_metals'=>'direction','contact_categories'=>'direction','contact_products'=>'direction'];
+    foreach ($columns as $table=>$column) {
+        $type = (string)scalar('SELECT column_type FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name=?',[$table,$column]);
+        if (str_contains($type,"'Broker") || str_contains($type,"'broker")) continue;
+        $definition = $table === 'contacts'
+            ? "'Buyer','Supplier','Both','Broker','Buyer and Broker','Supplier and Broker','Buyer, Supplier and Broker'"
+            : "'Buying','Selling','Brokerage'";
+        $db->exec("ALTER TABLE $table MODIFY $column ENUM($definition) NOT NULL");
+    }
+}
+function activeProduct(string $alias): string { return "$alias.active=1 AND $alias.archived_at IS NULL"; }
+function metalOptions(bool $active = true): array {
+    return options("SELECT m.id,m.name FROM metals m" . ($active ? ' WHERE ' . activeProduct('m') : '') . ' ORDER BY m.name');
+}
+function productStatus(array $item): string {
+    return $item['archived_at'] ? 'Archived' : ($item['active'] ? 'Active' : 'Inactive');
 }
 function optionValue(string $name, string $fallback = ''): string {
     $value = scalar('SELECT setting FROM crm_options WHERE name=?',[$name]);
@@ -45,13 +70,13 @@ function lookupCompany(string $name): ?int {
     return (int)scalar('SELECT id FROM companies WHERE name=?',[$name]);
 }
 function categoryOptions(bool $active = false): array {
-    return options("SELECT p.id,CONCAT(m.name,' / ',p.name,IF(p.active AND m.active,'',' (inactive)')) FROM product_categories p JOIN metals m ON m.id=p.metal_id" .
-        ($active ? ' WHERE p.active AND m.active' : '') . ' ORDER BY m.name,p.name');
+    return options("SELECT p.id,CONCAT(m.name,' / ',p.name,IF(p.active AND m.active AND p.archived_at IS NULL AND m.archived_at IS NULL,'',' (historical)')) FROM product_categories p JOIN metals m ON m.id=p.metal_id" .
+        ($active ? ' WHERE ' . activeProduct('p') . ' AND ' . activeProduct('m') : '') . ' ORDER BY m.name,p.name');
 }
 function categoryGradeOptions(bool $active = false): array {
-    return options("SELECT g.id,CONCAT(m.name,' / ',p.name,' / ',g.name,IF(g.active AND p.active AND m.active,'',' (inactive)'))
+    return options("SELECT g.id,CONCAT(m.name,' / ',p.name,' / ',g.name,IF(g.active AND p.active AND m.active AND g.archived_at IS NULL AND p.archived_at IS NULL AND m.archived_at IS NULL,'',' (historical)'))
         FROM grades g JOIN metals m ON m.id=g.metal_id JOIN grade_categories x ON x.grade_id=g.id JOIN product_categories p ON p.id=x.category_id" .
-        ($active ? ' WHERE g.active AND p.active AND m.active' : '') . ' ORDER BY m.name,p.name,g.name');
+        ($active ? ' WHERE ' . activeProduct('g') . ' AND ' . activeProduct('p') . ' AND ' . activeProduct('m') : '') . ' ORDER BY m.name,p.name,g.name');
 }
 function productContext(array $prior = []): array {
     $metal = nullableId('metal_id');
@@ -70,11 +95,11 @@ function productContext(array $prior = []): array {
         if ($metal && $metal !== (int)$parent['metal_id']) throw new InputError('Choose a category belonging to the selected metal.');
         $metal = (int)$parent['metal_id'];
     }
-    if ($metal && !$category && $metal !== (int)($prior['metal_id'] ?? 0) && !scalar('SELECT id FROM metals WHERE id=? AND active=1',[$metal])) throw new InputError('Choose an active metal.');
+    if ($metal && !$category && $metal !== (int)($prior['metal_id'] ?? 0) && !scalar('SELECT id FROM metals WHERE id=? AND active=1 AND archived_at IS NULL',[$metal])) throw new InputError('Choose an active metal.');
     return ['metal_id'=>$metal,'category_id'=>$category,'grade_id'=>$grade];
 }
 function productContextForm(array $prior): void {
-    $metals = options('SELECT id,name FROM metals WHERE active=1 OR id=? ORDER BY name',[$prior['metal_id'] ?? 0]);
+    $metals = options('SELECT id,name FROM metals WHERE (active=1 AND archived_at IS NULL) OR id=? ORDER BY name',[$prior['metal_id'] ?? 0]);
     $categories = categoryOptions(true) + array_intersect_key(categoryOptions(),[$prior['category_id'] ?? 0=>true]);
     $grades = categoryGradeOptions(true) + array_intersect_key(categoryGradeOptions(),[$prior['grade_id'] ?? 0=>true]);
     selectField('metal_id','Metal',$metals,$prior['metal_id'] ?? '',false,'Optional / derived from selection');
@@ -123,7 +148,7 @@ function productFilter(string $alias): array {
     return [$clauses,$params];
 }
 function productFilterForm(): void {
-    selectField('metal','Metal',options('SELECT id,name FROM metals ORDER BY name'),param($_GET,'metal'),false,'All');
-    selectField('category','Product category',categoryOptions(),param($_GET,'category'),false,'All');
-    selectField('grade','Grade',categoryGradeOptions(),param($_GET,'grade'),false,'All');
+    selectField('metal','Metal',metalOptions(),param($_GET,'metal'),false,'All');
+    selectField('category','Product category',categoryOptions(true),param($_GET,'category'),false,'All');
+    selectField('grade','Grade',categoryGradeOptions(true),param($_GET,'grade'),false,'All');
 }

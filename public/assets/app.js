@@ -52,9 +52,35 @@ document.querySelectorAll('.multi-picker').forEach(picker => {
     label.hidden = options.length < 8;
     search.addEventListener('input', () => {
         const term = search.value.trim().toLowerCase();
-        options.forEach(option => { option.hidden = !option.textContent.toLowerCase().includes(term); });
+        options.forEach(option => { option.classList.toggle('picker-search-mismatch', !option.textContent.toLowerCase().includes(term));
+            option.hidden = option.classList.contains('picker-search-mismatch') || option.classList.contains('picker-parent-mismatch'); });
     });
     picker.addEventListener('change', () => {
         count.textContent = picker.querySelectorAll('input:checked').length + ' selected';
     });
 });
+
+const classification = document.querySelector('[name=roles_present]');
+if (classification) {
+    const form = classification.form;
+    const selected = name => [...form.querySelectorAll('[name="' + name + '[]"]:checked')].map(input=>input.value);
+    function updateCatalogueChoices() {
+        const roles = selected('business_roles');
+        for (const group of form.querySelectorAll('[data-business-role]')) {
+            const role = group.dataset.businessRole;
+            const direction = role.toLowerCase();
+            group.hidden = group.disabled = !roles.includes(role);
+            const metals = selected(direction + '_metals');
+            const categories = selected(direction + '_categories');
+            for (const option of group.querySelectorAll('[data-parent-metal]')) {
+                const label = option.closest('label');
+                const matches = (!metals.length || metals.includes(option.dataset.parentMetal)) &&
+                    (!option.dataset.parentCategory || !categories.length || categories.includes(option.dataset.parentCategory));
+                label.classList.toggle('picker-parent-mismatch', !matches && !option.checked);
+                label.hidden = label.classList.contains('picker-search-mismatch') || label.classList.contains('picker-parent-mismatch');
+            }
+        }
+    }
+    form.addEventListener('change',updateCatalogueChoices);
+    updateCatalogueChoices();
+}

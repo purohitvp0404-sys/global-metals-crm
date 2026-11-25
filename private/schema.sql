@@ -11,11 +11,11 @@ CREATE TABLE IF NOT EXISTS employees (
  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS metals (
- id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, name VARCHAR(120) NOT NULL UNIQUE, active TINYINT NOT NULL DEFAULT 1
+ id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, name VARCHAR(120) NOT NULL UNIQUE, active TINYINT NOT NULL DEFAULT 1, archived_at DATETIME NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS grades (
  id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, metal_id INT UNSIGNED NOT NULL,
- name VARCHAR(120) NOT NULL, active TINYINT NOT NULL DEFAULT 1,
+ name VARCHAR(120) NOT NULL, active TINYINT NOT NULL DEFAULT 1, archived_at DATETIME NULL,
  UNIQUE(metal_id,name), FOREIGN KEY(metal_id) REFERENCES metals(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS conferences (
@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS contacts (
  mobile VARCHAR(40) NOT NULL, telephone VARCHAR(40) NOT NULL, whatsapp VARCHAR(40) NOT NULL,
  website VARCHAR(255) NOT NULL, address VARCHAR(500) NOT NULL, city VARCHAR(120) NOT NULL,
  state VARCHAR(120) NOT NULL, country VARCHAR(120) NOT NULL, postal_code VARCHAR(30) NOT NULL,
- classification ENUM('Buyer','Supplier','Both') NOT NULL,
+ classification ENUM('Buyer','Supplier','Both','Broker','Buyer and Broker','Supplier and Broker','Buyer, Supplier and Broker') NOT NULL,
  created_by INT UNSIGNED NOT NULL, updated_by INT UNSIGNED NOT NULL,
  created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
  updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6), revision INT UNSIGNED NOT NULL DEFAULT 1,
@@ -38,12 +38,12 @@ CREATE TABLE IF NOT EXISTS contacts (
  FOREIGN KEY(created_by) REFERENCES employees(id), FOREIGN KEY(updated_by) REFERENCES employees(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS contact_metals (
- contact_id INT UNSIGNED NOT NULL, metal_id INT UNSIGNED NOT NULL, direction ENUM('Buying','Selling') NOT NULL,
+ contact_id INT UNSIGNED NOT NULL, metal_id INT UNSIGNED NOT NULL, direction ENUM('Buying','Selling','Brokerage') NOT NULL,
  PRIMARY KEY(contact_id,metal_id,direction), KEY(metal_id,contact_id),
  FOREIGN KEY(contact_id) REFERENCES contacts(id), FOREIGN KEY(metal_id) REFERENCES metals(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS contact_products (
- contact_id INT UNSIGNED NOT NULL, grade_id INT UNSIGNED NOT NULL, direction ENUM('Buying','Selling') NOT NULL,
+ contact_id INT UNSIGNED NOT NULL, grade_id INT UNSIGNED NOT NULL, direction ENUM('Buying','Selling','Brokerage') NOT NULL,
  PRIMARY KEY(contact_id,grade_id,direction), KEY(grade_id,contact_id),
  FOREIGN KEY(contact_id) REFERENCES contacts(id), FOREIGN KEY(grade_id) REFERENCES grades(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

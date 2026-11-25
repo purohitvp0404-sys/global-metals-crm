@@ -59,7 +59,7 @@ $writePages = ['settings','contact','scan','conference','opportunity','followup'
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && !in_array($page,$writePages,true)) stop(405);
 match ($page) {
     'dashboard','login'=>dashboard(),
-    'contacts','buyers','suppliers'=>contactList($page),
+    'contacts','buyers','suppliers','brokers'=>contactList($page),
     'contact','scan'=>contactEditor($page),
     'card'=>serveCard(),
     'conferences','conference'=>conferences($page),
