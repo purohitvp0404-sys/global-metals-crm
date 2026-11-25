@@ -55,12 +55,13 @@ if ($page === 'logout') {
     go('login');
 }
 if ($me['must_change'] && $page !== 'settings') go('settings');
-$writePages = ['settings','contact','scan','conference','opportunity','followup','employees','master','backup','meeting','interaction','ai-action','integrations','mail-compose','mail-account','imap-test','reminders'];
+$writePages = ['settings','contact','scan','contact-lifecycle','conference','opportunity','followup','employees','master','backup','meeting','interaction','ai-action','integrations','mail-compose','mail-account','imap-test','reminders'];
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && !in_array($page,$writePages,true)) stop(405);
 match ($page) {
     'dashboard','login'=>dashboard(),
-    'contacts','buyers','suppliers','brokers'=>contactList($page),
+    'contacts','buyers','suppliers','brokers','archived-contacts'=>contactList($page),
     'contact','scan'=>contactEditor($page),
+    'contact-lifecycle'=>contactLifecycle(),
     'card'=>serveCard(),
     'conferences','conference'=>conferences($page),
     'opportunities','opportunity'=>opportunities($page),

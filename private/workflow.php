@@ -109,7 +109,7 @@ function opportunities(string $page): void {
     endPage();
 }
 function contactOptions(): array {
-    return options("SELECT id,CONCAT_WS(' · ',NULLIF(TRIM(CONCAT(first_name,' ',last_name)),''),NULLIF(company,'')) FROM contacts ORDER BY company,first_name,last_name");
+    return options("SELECT id,CONCAT_WS(' · ',NULLIF(TRIM(CONCAT(first_name,' ',last_name)),''),NULLIF(company,'')) FROM contacts WHERE archived_at IS NULL ORDER BY company,first_name,last_name");
 }
 function followupFilter(array $input): array {
     $where = [];

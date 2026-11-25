@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS grade_categories (
  FOREIGN KEY(grade_id) REFERENCES grades(id), FOREIGN KEY(category_id) REFERENCES product_categories(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS contact_categories (
- contact_id INT UNSIGNED NOT NULL, category_id INT UNSIGNED NOT NULL, direction ENUM('Buying','Selling','Brokerage') NOT NULL,
+ contact_id INT UNSIGNED NOT NULL, category_id INT UNSIGNED NOT NULL, direction ENUM('Buying','Selling','Brokerage','Machinery','Other') NOT NULL,
  PRIMARY KEY(contact_id,category_id,direction), KEY(category_id,contact_id),
  FOREIGN KEY(contact_id) REFERENCES contacts(id), FOREIGN KEY(category_id) REFERENCES product_categories(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS contact_business_types (
- contact_id INT UNSIGNED NOT NULL, direction ENUM('Buying','Selling','Brokerage') NOT NULL,
+ contact_id INT UNSIGNED NOT NULL, direction ENUM('Buying','Selling','Brokerage','Machinery','Other') NOT NULL,
  name VARCHAR(120) NOT NULL, PRIMARY KEY(contact_id,direction,name), KEY(name,contact_id),
  FOREIGN KEY(contact_id) REFERENCES contacts(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

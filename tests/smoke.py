@@ -106,7 +106,8 @@ if __name__ == '__main__':
     contains(admin.request('suppliers&grade=1'),'0 matching contacts')
     contains(admin.request('buyers&grade=1'),'1 matching contacts')
     contains(admin.request('contact&id=1',contact | {'revision':'1'}),'Contact saved.')
-    contains(employee.request('contact&id=1',contact | {'revision':'1'}),'This contact changed.')
+    employee.request('contact&id=1',contact | {'revision':'1'},expected=403)
+    contains(admin.request('contact&id=1',contact | {'revision':'1'}),'This contact changed.')
     contains(admin.request('export&country=India'),"'=METALS")
     contains(admin.request('export&country=India'),"UBC")
     escaped = contact | {'first_name':'<trade sample>','email':'escaped@example.test','company':'Second Firm','mobile':''}

@@ -3,16 +3,16 @@ function headPage(string $title, string $section = ''): void {
     global $me;
     echo '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>' . e($title) . ' | Global Metals CRM</title><meta name="theme-color" content="#102740"><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="assets/icon-192.png"><link rel="stylesheet" href="assets/app.css?v=1.0.1"><script defer src="assets/app.js?v=1.0.2"></script><body>';
     if ($me) {
-        $navigation = ['dashboard'=>'Dashboard','scan'=>'Scan Visiting Card','contacts'=>'Contacts','buyers'=>'Buyers','suppliers'=>'Suppliers','brokers'=>'Brokers','opportunities'=>'Opportunities','conferences'=>'Conferences','meetings'=>'Meetings','relationships'=>'Relationship history','mail'=>'Email','followups'=>'Follow-ups','master'=>'Product master','employees'=>'Employees','reports'=>'Reports','integrations'=>'Integrations','settings'=>'Settings'];
+        $navigation = ['dashboard'=>'Dashboard','scan'=>'Scan Visiting Card','contacts'=>'Contacts','archived-contacts'=>'Archived Contacts','buyers'=>'Buyers','suppliers'=>'Suppliers','brokers'=>'Brokers','opportunities'=>'Opportunities','conferences'=>'Conferences','meetings'=>'Meetings','relationships'=>'Relationship history','mail'=>'Email','followups'=>'Follow-ups','master'=>'Product master','employees'=>'Employees','reports'=>'Reports','integrations'=>'Integrations','settings'=>'Settings'];
         echo '<aside class="rail"><a class="brand" href="' . e(url('dashboard')) . '"><span>GM</span><strong>GLOBAL METALS<small>CONTACT CRM</small></strong></a><nav aria-label="Main navigation">';
         foreach ($navigation as $route=>$label) {
-            if (in_array($route, ['master','employees','integrations'], true) && $me['role'] !== 'Admin') continue;
+            if (in_array($route, ['master','employees','integrations','archived-contacts'], true) && $me['role'] !== 'Admin') continue;
             navLink($route, $label, $section === $route);
         }
         echo '</nav><div class="rail-user">' . e($me['name']) . '<small>' . e($me['role']) . '</small></div></aside>';
         echo '<div class="workspace"><header class="top"><form method="get" action="index.php" class="search"><input type="hidden" name="page" value="contacts"><input aria-label="Search contacts" name="q" placeholder="Search contacts, companies or email" value="' . e(param($_GET, 'q')) . '"><button>Search</button></form><details class="mobile-menu"><summary>Menu</summary><nav>';
         foreach ($navigation as $route=>$label) {
-            if (in_array($route, ['master','employees','integrations'], true) && $me['role'] !== 'Admin') continue;
+            if (in_array($route, ['master','employees','integrations','archived-contacts'], true) && $me['role'] !== 'Admin') continue;
             navLink($route,$label,$section === $route);
         }
         echo '</nav></details><form method="post" action="' . e(url('logout')) . '">' . csrf() . '<button class="quiet">Sign out</button></form></header><main>';

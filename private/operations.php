@@ -1,6 +1,6 @@
 <?php
 function dashboard(): void {
-    $counts = row("SELECT COUNT(*) AS total,COUNT(CASE WHEN classification IN ('Buyer','Both','Buyer and Broker','Buyer, Supplier and Broker') THEN 1 END) AS buyers,COUNT(CASE WHEN classification IN ('Supplier','Both','Supplier and Broker','Buyer, Supplier and Broker') THEN 1 END) AS suppliers,COUNT(CASE WHEN classification LIKE '%Broker%' THEN 1 END) AS brokers FROM contacts");
+    $counts = row("SELECT COUNT(*) AS total,COUNT(CASE WHEN (classification LIKE '%Buyer%' OR classification='Both') THEN 1 END) AS buyers,COUNT(CASE WHEN (classification LIKE '%Supplier%' OR classification='Both') THEN 1 END) AS suppliers,COUNT(CASE WHEN classification LIKE '%Broker%' THEN 1 END) AS brokers FROM contacts WHERE archived_at IS NULL");
     $due = row('SELECT COUNT(CASE WHEN due_date=CURRENT_DATE THEN 1 END) AS today,COUNT(CASE WHEN due_date<CURRENT_DATE THEN 1 END) AS overdue FROM followups WHERE completed_at IS NULL');
     headPage('Dashboard','dashboard');
     echo '<div class="intro"><p>Contact and follow-up activity <span>·</span> ' . e(date('d M Y')) . ' IST</p><div class="actions">';
@@ -23,7 +23,7 @@ function dashboard(): void {
         chart($title,$filter,rows($sql . ' LIMIT 8'));
     }
     echo '</div><section class="section"><h2>Recent contacts</h2>';
-    contactsTable(rows('SELECT c.*,e.name AS employee FROM contacts c JOIN employees e ON e.id=c.created_by ORDER BY c.id DESC LIMIT 8'));
+    contactsTable(rows('SELECT c.*,e.name AS employee FROM contacts c JOIN employees e ON e.id=c.created_by WHERE c.archived_at IS NULL ORDER BY c.id DESC LIMIT 8'));
     echo '</section><section class="section"><h2>Due today</h2>';
     followupTable(array_slice(followupRecords(['when'=>'today']),0,8));
     echo '</section><section class="section"><h2>Overdue</h2>';
@@ -33,17 +33,17 @@ function dashboard(): void {
 }
 function breakdowns(): array {
     return [
-        ['Contacts by metal','metal','SELECT m.id AS filter,m.name,COUNT(DISTINCT p.contact_id) AS total FROM metals m LEFT JOIN (SELECT metal_id,contact_id FROM contact_metals UNION ALL SELECT p.metal_id,c.contact_id FROM contact_categories c JOIN product_categories p ON p.id=c.category_id WHERE p.active=1 AND p.archived_at IS NULL UNION ALL SELECT g.metal_id,cp.contact_id FROM contact_products cp JOIN grades g ON g.id=cp.grade_id JOIN grade_categories gc ON gc.grade_id=g.id JOIN product_categories pc ON pc.id=gc.category_id WHERE g.active=1 AND g.archived_at IS NULL AND pc.active=1 AND pc.archived_at IS NULL) p ON p.metal_id=m.id WHERE m.active=1 AND m.archived_at IS NULL GROUP BY m.id,m.name ORDER BY total DESC,m.name'],
-        ['Contacts by country','country',"SELECT country AS filter,country AS name,COUNT(*) AS total FROM contacts WHERE country<>'' GROUP BY country ORDER BY total DESC,country"],
-        ['Contacts by conference','conference','SELECT c.id AS filter,c.name,COUNT(l.contact_id) AS total FROM conferences c LEFT JOIN contact_conferences l ON l.conference_id=c.id GROUP BY c.id,c.name ORDER BY total DESC,c.name'],
-        ['Contacts added by employee','employee','SELECT e.id AS filter,e.name,COUNT(c.id) AS total FROM employees e LEFT JOIN contacts c ON c.created_by=e.id GROUP BY e.id,e.name ORDER BY total DESC,e.name'],
-        ['Contacts by product category','category',"SELECT p.id AS filter,CONCAT(m.name,' / ',p.name) AS name,COUNT(DISTINCT a.contact_id) AS total
+        ['Contacts by metal','metal','SELECT m.id AS filter,m.name,COUNT(DISTINCT live.id) AS total FROM metals m LEFT JOIN (SELECT metal_id,contact_id FROM contact_metals UNION ALL SELECT p.metal_id,c.contact_id FROM contact_categories c JOIN product_categories p ON p.id=c.category_id WHERE p.active=1 AND p.archived_at IS NULL UNION ALL SELECT g.metal_id,cp.contact_id FROM contact_products cp JOIN grades g ON g.id=cp.grade_id JOIN grade_categories gc ON gc.grade_id=g.id JOIN product_categories pc ON pc.id=gc.category_id WHERE g.active=1 AND g.archived_at IS NULL AND pc.active=1 AND pc.archived_at IS NULL) p ON p.metal_id=m.id LEFT JOIN contacts live ON live.id=p.contact_id AND live.archived_at IS NULL WHERE m.active=1 AND m.archived_at IS NULL GROUP BY m.id,m.name ORDER BY total DESC,m.name'],
+        ['Contacts by country','country',"SELECT country AS filter,country AS name,COUNT(*) AS total FROM contacts WHERE archived_at IS NULL AND country<>'' GROUP BY country ORDER BY total DESC,country"],
+        ['Contacts by conference','conference','SELECT c.id AS filter,c.name,COUNT(live.id) AS total FROM conferences c LEFT JOIN contact_conferences l ON l.conference_id=c.id LEFT JOIN contacts live ON live.id=l.contact_id AND live.archived_at IS NULL GROUP BY c.id,c.name ORDER BY total DESC,c.name'],
+        ['Contacts added by employee','employee','SELECT e.id AS filter,e.name,COUNT(c.id) AS total FROM employees e LEFT JOIN contacts c ON c.created_by=e.id AND c.archived_at IS NULL GROUP BY e.id,e.name ORDER BY total DESC,e.name'],
+        ['Contacts by product category','category',"SELECT p.id AS filter,CONCAT(m.name,' / ',p.name) AS name,COUNT(DISTINCT live.id) AS total
             FROM product_categories p JOIN metals m ON m.id=p.metal_id LEFT JOIN
-            (SELECT category_id,contact_id FROM contact_categories UNION ALL SELECT gc.category_id,cp.contact_id FROM contact_products cp JOIN grade_categories gc ON gc.grade_id=cp.grade_id JOIN grades g ON g.id=cp.grade_id WHERE g.active=1 AND g.archived_at IS NULL) a ON a.category_id=p.id WHERE p.active=1 AND p.archived_at IS NULL AND m.active=1 AND m.archived_at IS NULL
+            (SELECT category_id,contact_id FROM contact_categories UNION ALL SELECT gc.category_id,cp.contact_id FROM contact_products cp JOIN grade_categories gc ON gc.grade_id=cp.grade_id JOIN grades g ON g.id=cp.grade_id WHERE g.active=1 AND g.archived_at IS NULL) a ON a.category_id=p.id LEFT JOIN contacts live ON live.id=a.contact_id AND live.archived_at IS NULL WHERE p.active=1 AND p.archived_at IS NULL AND m.active=1 AND m.archived_at IS NULL
             GROUP BY p.id,m.name,p.name ORDER BY total DESC,name"],
-        ['Contacts by grade','grade',"SELECT g.id AS filter,CONCAT(m.name,' / ',p.name,' / ',g.name) AS name,COUNT(DISTINCT cp.contact_id) AS total
+        ['Contacts by grade','grade',"SELECT g.id AS filter,CONCAT(m.name,' / ',p.name,' / ',g.name) AS name,COUNT(DISTINCT live.id) AS total
             FROM grades g JOIN metals m ON m.id=g.metal_id JOIN grade_categories gc ON gc.grade_id=g.id JOIN product_categories p ON p.id=gc.category_id
-            LEFT JOIN contact_products cp ON cp.grade_id=g.id WHERE g.active=1 AND g.archived_at IS NULL AND p.active=1 AND p.archived_at IS NULL AND m.active=1 AND m.archived_at IS NULL GROUP BY g.id,m.name,p.name,g.name ORDER BY total DESC,name"]
+            LEFT JOIN contact_products cp ON cp.grade_id=g.id LEFT JOIN contacts live ON live.id=cp.contact_id AND live.archived_at IS NULL WHERE g.active=1 AND g.archived_at IS NULL AND p.active=1 AND p.archived_at IS NULL AND m.active=1 AND m.archived_at IS NULL GROUP BY g.id,m.name,p.name,g.name ORDER BY total DESC,name"]
     ];
 }
 function chart(string $title,string $filter,array $items): void {
@@ -110,7 +110,7 @@ function exportReport(): never {
         csvDownload('follow-ups',['Contact','Company','Due','Assignee','Priority','Status','Notes','Completed at'],followupRecords($_GET),
             fn($f)=>[contactName($f),$f['company'],$f['due_date'],$f['assignee'],$f['priority'],$f['status'],$f['notes'],$f['completed_at']]);
     }
-    [$where,$params] = contactFilter($_GET,$source);
+    [$where,$params] = contactFilter($_GET,in_array($source,['buyers','suppliers','brokers'],true) ? $source : 'contacts');
     audit('exported','contacts');
     $fields = array_keys(CONTACT_FIELDS);
     $records = query("SELECT c.*,e.name AS employee,

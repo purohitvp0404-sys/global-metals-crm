@@ -26,19 +26,18 @@ function migrateModules(): void {
 }
 function migrateProductClassification(): void {
     global $db;
-    foreach (['metals','product_categories','grades'] as $table) {
+    foreach (['metals','product_categories','grades','contacts'] as $table) {
         if (!scalar("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name='archived_at'",[$table])) {
             $db->exec("ALTER TABLE $table ADD archived_at DATETIME NULL");
         }
     }
-    $columns = ['contacts'=>'classification','contact_metals'=>'direction','contact_categories'=>'direction','contact_products'=>'direction'];
-    foreach ($columns as $table=>$column) {
-        $type = (string)scalar('SELECT column_type FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name=?',[$table,$column]);
-        if (str_contains($type,"'Broker") || str_contains($type,"'broker")) continue;
-        $definition = $table === 'contacts'
-            ? "'Buyer','Supplier','Both','Broker','Buyer and Broker','Supplier and Broker','Buyer, Supplier and Broker'"
-            : "'Buying','Selling','Brokerage'";
-        $db->exec("ALTER TABLE $table MODIFY $column ENUM($definition) NOT NULL");
+    $classification = (string)scalar("SELECT data_type FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='contacts' AND column_name='classification'");
+    if ($classification !== 'varchar') $db->exec('ALTER TABLE contacts MODIFY classification VARCHAR(100) NOT NULL');
+    foreach (['contact_metals','contact_categories','contact_products','contact_business_types'] as $table) {
+        $type = (string)scalar("SELECT column_type FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name='direction'",[$table]);
+        if (stripos($type,"'Machinery'") === false) {
+            $db->exec("ALTER TABLE $table MODIFY direction ENUM('Buying','Selling','Brokerage','Machinery','Other') NOT NULL");
+        }
     }
 }
 function activeProduct(string $alias): string { return "$alias.active=1 AND $alias.archived_at IS NULL"; }

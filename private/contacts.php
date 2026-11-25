@@ -8,23 +8,43 @@ const CONTACT_FIELDS = [
     'address'=>['Address',500,'textarea'], 'city'=>['City',120,'text'],
     'state'=>['State',120,'text'], 'country'=>['Country',120,'text'], 'postal_code'=>['Postal code',30,'text']
 ];
-const CRM_CLASSIFICATIONS = [
-    'Buyer'=>['Buying'], 'Supplier'=>['Selling'], 'Both'=>['Buying','Selling'],
-    'Broker'=>['Brokerage'], 'Buyer and Broker'=>['Buying','Brokerage'],
-    'Supplier and Broker'=>['Selling','Brokerage'], 'Buyer, Supplier and Broker'=>['Buying','Selling','Brokerage']
-];
-const CRM_DIRECTIONS = ['Buying'=>'buying','Selling'=>'selling','Brokerage'=>'brokerage'];
+const CRM_CLASSIFICATIONS = ['Buying'=>'Buyer','Selling'=>'Supplier','Brokerage'=>'Broker','Machinery'=>'Machinery Manufacturer','Other'=>'Other'];
+const CRM_BUSINESS_TYPES = ['Buying'=>['Manufacturer','Trader','Processor'],'Selling'=>['Yard Owner','Trader']];
 
-function classificationInput(): string {
-    if (!isset($_POST['roles_present'])) return choice('classification',array_keys(CRM_CLASSIFICATIONS));
-    $roles = $_POST['business_roles'] ?? [];
-    if (!is_array($roles) || count($roles)>3 || array_filter($roles,fn($role)=>!is_string($role) || !isset(CRM_DIRECTIONS[$role]))) throw new InputError('Choose valid business classifications.');
-    $roles = array_values(array_intersect(array_keys(CRM_DIRECTIONS),$roles));
-    return array_search($roles,CRM_CLASSIFICATIONS,true) ?: throw new InputError('Choose at least one business classification.');
+function classificationRoles(string $value): array {
+    if ($value === 'Both') return ['Buying','Selling'];
+    $labels = preg_split('/,\s*| and /',$value);
+    return array_keys(array_intersect(CRM_CLASSIFICATIONS,$labels));
 }
-function businessTypes(string $key): array {
-    $raw = value($key,600);
-    $types = array_unique(array_filter(array_map('trim',explode(',',$raw)),fn($type)=>$type!==''));
+function classificationInput(): string {
+    if (!isset($_POST['roles_present'])) {
+        $value = value('classification',100,true);
+        $roles = classificationRoles($value);
+        if (!$roles) throw new InputError('Choose at least one business classification.');
+    } else {
+        $roles = $_POST['business_roles'] ?? [];
+        if (!is_array($roles) || !$roles || count($roles)>5 || array_filter($roles,fn($role)=>!is_string($role) || !isset(CRM_CLASSIFICATIONS[$role]))) {
+            throw new InputError('Choose at least one valid business classification.');
+        }
+    }
+    $chosen = array_intersect_key(CRM_CLASSIFICATIONS,array_flip($roles));
+    if (array_keys($chosen) === ['Buying','Selling']) return 'Both';
+    $last = array_pop($chosen);
+    return $chosen ? implode(', ',$chosen) . ' and ' . $last : $last;
+}
+function contactBusinessTypes(string $direction,int $id): array {
+    return array_column(rows('SELECT name FROM contact_business_types WHERE contact_id=? AND direction=? ORDER BY name',[$id,$direction]),'name');
+}
+function businessTypes(string $key,string $direction,int $id): array {
+    if (isset(CRM_BUSINESS_TYPES[$direction])) {
+        $types = $_POST[$key] ?? [];
+        $allowed = [...CRM_BUSINESS_TYPES[$direction],...contactBusinessTypes($direction,$id)];
+        if (!is_array($types) || count($types)>count($allowed) || array_filter($types,fn($type)=>!is_string($type) || !in_array($type,$allowed,true))) {
+            throw new InputError('Choose a valid business type for this classification.');
+        }
+        return array_unique($types);
+    }
+    $types = array_unique(array_filter(array_map('trim',explode(',',value($key,600))),fn($type)=>$type!==''));
     if (count($types)>10) throw new InputError('Enter up to ten business types per role.');
     foreach ($types as $type) if (mb_strlen($type)>120) throw new InputError('Use up to 120 characters per business type.');
     return $types;
@@ -50,7 +70,7 @@ function selectedIds(string $key): array {
     return $ids;
 }
 function contactFilter(array $input, string $page = 'contacts'): array {
-    $clauses = ['1=1'];
+    $clauses = [$page === 'archived-contacts' ? 'c.archived_at IS NOT NULL' : 'c.archived_at IS NULL'];
     $values = [];
     $search = mb_substr(param($input,'q'),0,120);
     if ($search !== '') {
@@ -59,11 +79,13 @@ function contactFilter(array $input, string $page = 'contacts'): array {
         array_push($values,$term,$term,$term,$term,$term);
     }
     $type = match ($page) { 'buyers'=>'Buyer','suppliers'=>'Supplier','brokers'=>'Broker',default=>param($input,'classification') };
-    $direction = match ($type) { 'Buyer'=>'Buying','Supplier'=>'Selling','Broker'=>'Brokerage',default=>null };
-    if (isset(CRM_CLASSIFICATIONS[$type])) {
-        $classes = $direction ? array_keys(array_filter(CRM_CLASSIFICATIONS,fn($roles)=>in_array($direction,$roles,true))) : [$type];
-        $clauses[] = 'c.classification IN (' . implode(',',array_fill(0,count($classes),'?')) . ')';
-        array_push($values,...$classes);
+    $direction = array_search($type,CRM_CLASSIFICATIONS,true) ?: null;
+    if ($direction) {
+        $both = in_array($direction,['Buying','Selling'],true) ? " OR c.classification='Both'" : '';
+        $clauses[] = "(FIND_IN_SET(?,REPLACE(REPLACE(c.classification,' and ',','),', ',','))>0$both)";
+        $values[] = $type;
+    } elseif ($type === 'Both') {
+        $clauses[] = "c.classification='Both'";
     }
     $businessType = mb_substr(param($input,'business_type'),0,120);
     if ($businessType !== '') {
@@ -125,12 +147,12 @@ function contactFilter(array $input, string $page = 'contacts'): array {
 function filterForm(string $page): void {
     echo '<form class="panel form filters" action="index.php"><input type="hidden" name="page" value="' . e($page) . '"><div class="form-grid">';
     field('q','Name, company, email or phone',param($_GET,'q'));
-    if (!in_array($page,['buyers','suppliers','brokers'],true)) selectField('classification','Business classification',enums(array_keys(CRM_CLASSIFICATIONS)),param($_GET,'classification'),false,'All');
+    if (!in_array($page,['buyers','suppliers','brokers'],true)) selectField('classification','Business classification',enums([...array_values(CRM_CLASSIFICATIONS),'Both']),param($_GET,'classification'),false,'All');
     field('business_type','Business type',param($_GET,'business_type'));
     selectField('metal','Metal name',metalOptions(),param($_GET,'metal'),false,'All');
     selectField('category','Product category',categoryOptions(true),param($_GET,'category'),false,'All');
     selectField('grade','Grade',gradeOptions(true),param($_GET,'grade'),false,'All');
-    selectField('country','Country',options("SELECT DISTINCT country,country FROM contacts WHERE country<>'' ORDER BY country"),param($_GET,'country'),false,'All');
+    selectField('country','Country',options("SELECT DISTINCT country,country FROM contacts WHERE archived_at IS NULL AND country<>'' ORDER BY country"),param($_GET,'country'),false,'All');
     selectField('conference','Conference',options('SELECT id,name FROM conferences ORDER BY name'),param($_GET,'conference'),false,'All');
     selectField('employee','Created by',options('SELECT id,name FROM employees ORDER BY name'),param($_GET,'employee'),false,'All');
     selectField('status','Follow-up status',enums(STATUSES),param($_GET,'status'),false,'All');
@@ -139,19 +161,23 @@ function filterForm(string $page): void {
     echo '</div><div class="actions"><button>Apply filters</button>';
     buttonLink('Clear',$page,[],true);
     $export = array_intersect_key($_GET,array_flip(['q','classification','business_type','metal','category','grade','country','conference','employee','status','from','to']));
-    buttonLink('Download CSV','export',['source'=>$page]+$export,true);
+    if ($page !== 'archived-contacts') buttonLink('Download CSV','export',['source'=>$page]+$export,true);
     echo '</div></form>';
 }
 function contactList(string $page): void {
+    if ($page === 'archived-contacts') admin();
     [$where,$params] = contactFilter($_GET,$page);
     $count = (int)scalar("SELECT COUNT(*) FROM contacts c WHERE $where",$params);
     $pageNumber = min(max(1,idValue($_GET['p'] ?? null)),max(1,(int)ceil($count/30)));
     $offset = ($pageNumber-1)*30;
     $records = rows("SELECT c.*,e.name AS employee FROM contacts c JOIN employees e ON e.id=c.created_by WHERE $where ORDER BY c.id DESC LIMIT 30 OFFSET $offset",$params);
-    headPage(match($page){'buyers'=>'Buyers','suppliers'=>'Suppliers','brokers'=>'Brokers',default=>'Contacts'},$page);
+    headPage(match($page){'buyers'=>'Buyers','suppliers'=>'Suppliers','brokers'=>'Brokers','archived-contacts'=>'Archived Contacts',default=>'Contacts'},$page);
     echo '<div class="actions">';
-    buttonLink('Add contact','contact');
-    buttonLink('Scan card','scan',[],true);
+    if ($page === 'archived-contacts') buttonLink('Active contacts','contacts');
+    else {
+        buttonLink('Add contact','contact');
+        buttonLink('Scan card','scan',[],true);
+    }
     echo '</div>';
     filterForm($page);
     echo '<p class="muted">' . e($count) . ' matching contacts</p>';
@@ -188,7 +214,9 @@ function uploadedCard(string $key): ?array {
     return ['mime'=>$mime,'image'=>$image];
 }
 function serveCard(): never {
+    global $me;
     $card = record('cards',idValue($_GET['id'] ?? null));
+    if ($me['role'] !== 'Admin' && scalar('SELECT archived_at FROM contacts WHERE id=?',[$card['contact_id']])) stop(404);
     header('Content-Type: ' . $card['mime']);
     header('Content-Disposition: inline; filename="visiting-card.' . match($card['mime']) {'image/jpeg'=>'jpg','image/png'=>'png',default=>'webp'} . '"');
     echo $card['image'];
@@ -212,12 +240,16 @@ function possibleDuplicates(array $data, int $id): array {
         array_push($params,$digits,$digits,$digits);
     }
     if (!$conditions) return [];
-    return rows('SELECT id,first_name,last_name,company,email,mobile FROM contacts WHERE id<>? AND (' . implode(' OR ',$conditions) . ') ORDER BY id DESC LIMIT 12',$params);
+    return rows('SELECT id,first_name,last_name,company,email,mobile FROM contacts WHERE archived_at IS NULL AND id<>? AND (' . implode(' OR ',$conditions) . ') ORDER BY id DESC LIMIT 12',$params);
 }
 function contactEditor(string $page): void {
     global $me;
     $id = idValue($_GET['id'] ?? null);
     $contact = $id ? record('contacts',$id) : [];
+    $archived = $id && $contact['archived_at'] !== null;
+    if ($archived && $me['role'] !== 'Admin') stop(404);
+    if ($id && $_SERVER['REQUEST_METHOD'] === 'POST' && ($me['role'] !== 'Admin' || $archived)) stop(403);
+    $readOnly = $id && ($archived || $me['role'] !== 'Admin');
     $error = null;
     $duplicates = [];
     $sides = ['front'=>'Front','back'=>'Back'];
@@ -237,8 +269,8 @@ function contactEditor(string $page): void {
             }
             $saved = atomic(function () use ($data,$id,$me,$images): int {
                 if ($id) {
-                    $locked = row('SELECT revision FROM contacts WHERE id=? FOR UPDATE',[$id]);
-                    if ((string)($locked['revision'] ?? '') !== param($_POST,'revision')) throw new InputError('This contact changed. Reload it before editing.');
+                    $locked = row('SELECT revision,archived_at FROM contacts WHERE id=? FOR UPDATE',[$id]);
+                    if ($locked['archived_at'] !== null || (string)($locked['revision'] ?? '') !== param($_POST,'revision')) throw new InputError('This contact changed. Reload it before editing.');
                 }
                 $allowed = gradeOptions(true);
                 $old = $id ? rows('SELECT grade_id,direction FROM contact_products WHERE contact_id=?',[$id]) : [];
@@ -246,10 +278,11 @@ function contactEditor(string $page): void {
                 $oldMetals = $id ? rows('SELECT metal_id,direction FROM contact_metals WHERE contact_id=?',[$id]) : [];
                 $activeCategories = categoryOptions(true);
                 $oldCategories = $id ? rows('SELECT category_id,direction FROM contact_categories WHERE contact_id=?',[$id]) : [];
-                foreach (CRM_DIRECTIONS as $direction=>$key) {
+                foreach (CRM_CLASSIFICATIONS as $direction=>$label) {
+                    $key = strtolower($direction);
                     $items = selectedIds($key);
-                    $types[$direction] = isset($_POST['roles_present']) ? businessTypes($key . '_types') : null;
-                    $validDirection = in_array($direction,CRM_CLASSIFICATIONS[$data['classification']],true);
+                    $types[$direction] = isset($_POST['roles_present']) ? businessTypes($key . '_types',$direction,$id) : null;
+                    $validDirection = in_array($direction,classificationRoles($data['classification']),true);
                     $metalIds = selectedIds($key . '_metals');
                     $categoryIds = selectedIds($key . '_categories');
                     if (!$validDirection && ($items || $metalIds || $categoryIds || $types[$direction])) throw new InputError('Product interests must match the contact classification.');
@@ -309,6 +342,8 @@ function contactEditor(string $page): void {
     if ($id) {
         $creator = record('employees',(int)$contact['created_by']);
         echo '<p class="muted">Added by ' . e($creator['name']) . ' on ' . e($contact['created_at']) . ' · Updated ' . e($contact['updated_at']) . ' IST</p><div class="actions">';
+        if (!$archived) {
+        if ($me['role'] === 'Admin') echo '<a class="button secondary" href="#edit-contact">Edit contact</a>';
         buttonLink('Schedule meeting','meeting',['contact'=>$id],true);
         buttonLink('Relationship timeline','relationships',['contact'=>$id],true);
         buttonLink('Record interaction','interaction',['contact'=>$id],true);
@@ -317,12 +352,24 @@ function contactEditor(string $page): void {
         buttonLink('Schedule follow-up','followup',['contact'=>$id],true);
         buttonLink('Follow-up history','followups',['contact'=>$id],true);
         buttonLink('Opportunities','opportunities',['contact'=>$id],true);
+        }
         echo '</div><div class="card-images">';
         foreach (rows('SELECT id,side FROM cards WHERE contact_id=? ORDER BY side DESC',[$id]) as $card) {
             echo '<a href="' . e(url('card',['id'=>$card['id']])) . '"><img alt="' . e($card['side']) . ' of visiting card" src="' . e(url('card',['id'=>$card['id']])) . '"></a>';
         }
         echo '</div>';
     }
+    if ($id && $me['role'] === 'Admin') {
+        formStart('contact-lifecycle',['id'=>$id]);
+        if (!$archived) echo '<label class="check"><input type="checkbox" name="confirm_archive" value="1" required> Confirm moving this contact to Archived Contacts</label>';
+        echo '<button name="action" value="' . ($archived ? 'restore' : 'archive') . '">' . ($archived ? 'Restore contact' : 'Delete contact (archive)') . '</button></form>';
+    }
+    if ($readOnly) {
+        contactReadOnly($contact);
+        endPage();
+        return;
+    }
+    if ($id) echo '<h2 id="edit-contact">Edit contact</h2>';
     formStart($page,($id ? ['id'=>$id] : []),true);
     if ($id) echo '<input type="hidden" name="revision" value="' . e(param($_POST,'revision') ?: $contact['revision']) . '">';
     echo '<section id="card-scanner" data-endpoint="' . e(url('ai-action')) . '"><h2>Visiting card images</h2>';
@@ -350,8 +397,8 @@ function contactEditor(string $page): void {
     echo '<h2>Contact information</h2><div class="form-grid">';
     foreach (CONTACT_FIELDS as $key=>[$label,$length,$kind]) field($key,$label,$contact[$key] ?? '',$kind,false,$length);
     echo '<input type="hidden" name="roles_present" value="1">';
-    $roles = CRM_CLASSIFICATIONS[$contact['classification'] ?? 'Buyer'];
-    selectField('business_roles','Business classification',['Buying'=>'Buyer','Selling'=>'Supplier','Brokerage'=>'Broker'],$roles,true);
+    $roles = classificationRoles($contact['classification'] ?? 'Buyer');
+    selectField('business_roles','Business classification',CRM_CLASSIFICATIONS,$roles,true);
     echo '</div><h2>Business types and product interests</h2>';
     $categoryParents = options('SELECT id,metal_id FROM product_categories');
     $gradeParents = [];
@@ -363,10 +410,15 @@ function contactEditor(string $page): void {
         ['Product category','contact_categories','category_id','_categories',categoryOptions(true),categoryOptions(),array_map(fn($metal)=>['metal'=>$metal],$categoryParents)],
         ['Product grade','contact_products','grade_id','',gradeOptions(true),gradeOptions(),$gradeParents]
     ];
-    foreach (CRM_DIRECTIONS as $direction=>$key) {
-        echo '<fieldset class="card-side" data-business-role="' . e($direction) . '"><legend>' . e($direction) . '</legend><div class="form-grid">';
-        $types = array_column(rows('SELECT name FROM contact_business_types WHERE contact_id=? AND direction=? ORDER BY name',[$id,$direction]),'name');
-        field($key . '_types','Business types (comma-separated)',implode(', ',$types),'text',false,600);
+    foreach (CRM_CLASSIFICATIONS as $direction=>$label) {
+        $key = strtolower($direction);
+        echo '<fieldset class="card-side" data-business-role="' . e($direction) . '"><legend>' . e($label) . '</legend><div class="form-grid">';
+        $types = contactBusinessTypes($direction,$id);
+        if (isset(CRM_BUSINESS_TYPES[$direction])) {
+            selectField($key . '_types','Business types',enums(array_unique([...CRM_BUSINESS_TYPES[$direction],...$types])),$types,true);
+        } else {
+            field($key . '_types','Business types (comma-separated)',implode(', ',$types),'text',false,600);
+        }
         foreach ($levels as [$label,$table,$column,$suffix,$available,$all,$metadata]) {
             $ids = array_column(rows("SELECT $column FROM $table WHERE contact_id=? AND direction=?",[$id,$direction]),$column);
             selectField($key . $suffix,$label,$available,$ids,true,null,$metadata);
@@ -385,4 +437,42 @@ function contactEditor(string $page): void {
     }
     echo '<div class="actions"><button>Save contact</button></div></form>';
     endPage();
+}
+
+function contactReadOnly(array $contact): void {
+    if ($contact['archived_at']) notice('Archived contact.');
+    echo '<section class="panel"><h2>Contact information</h2><dl>';
+    foreach (CONTACT_FIELDS as $key=>[$label]) {
+        if ($contact[$key] !== '') echo '<dt>' . e($label) . '</dt><dd>' . e($contact[$key]) . '</dd>';
+    }
+    echo '<dt>Business classification</dt><dd>' . e($contact['classification']) . '</dd></dl>';
+    foreach (CRM_CLASSIFICATIONS as $direction=>$label) {
+        $links = array_merge(
+            array_intersect_key(metalOptions(false),array_flip(array_column(rows('SELECT metal_id FROM contact_metals WHERE contact_id=? AND direction=?',[$contact['id'],$direction]),'metal_id'))),
+            array_intersect_key(categoryOptions(),array_flip(array_column(rows('SELECT category_id FROM contact_categories WHERE contact_id=? AND direction=?',[$contact['id'],$direction]),'category_id'))),
+            array_intersect_key(gradeOptions(),array_flip(array_column(rows('SELECT grade_id FROM contact_products WHERE contact_id=? AND direction=?',[$contact['id'],$direction]),'grade_id')))
+        );
+        $types = contactBusinessTypes($direction,(int)$contact['id']);
+        if ($links || $types) echo '<h3>' . e($label) . '</h3><p>' . e(implode(', ',[...$types,...$links])) . '</p>';
+    }
+    echo '</section>';
+}
+function contactLifecycle(): never {
+    global $me;
+    admin();
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') stop(405);
+    $id = idValue($_GET['id'] ?? null);
+    $action = param($_POST,'action');
+    if (!in_array($action,['archive','restore'],true) || ($action === 'archive' && param($_POST,'confirm_archive') !== '1')) stop(400);
+    atomic(function () use ($id,$action,$me) {
+        $current = row('SELECT archived_at,revision FROM contacts WHERE id=? FOR UPDATE',[$id]);
+        if (!$current) stop(404);
+        $archiving = $action === 'archive';
+        if ($archiving === ($current['archived_at'] !== null)) return;
+        save('contacts',['archived_at'=>$archiving ? date('Y-m-d H:i:s') : null,
+            'revision'=>(int)$current['revision']+1,'updated_by'=>$me['id']],$id);
+        audit($archiving ? 'archived' : 'restored','contact',$id);
+    });
+    $_SESSION['flash'] = $action === 'archive' ? 'Contact moved to Archived Contacts.' : 'Contact restored.';
+    go('archived-contacts');
 }
