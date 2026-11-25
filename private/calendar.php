@@ -108,9 +108,11 @@ function meetingPage(): void {
                     $fields = array_fill_keys(array_keys(CONTACT_FIELDS),'');
                     $fields['first_name'] = $freshName;
                     $fields['company'] = $freshCompany;
+                    requirePermission('contact_create',true);
                     $data['contact_id'] = save('contacts',$fields + ['classification'=>'Buyer','created_by'=>$me['id'],'updated_by'=>$me['id']]);
                     lookupCompany($freshCompany);
                     audit('created from meeting','contact',$data['contact_id']);
+                    recordContactChange($data['contact_id'],'Created',null);
                 }
                 $saved = save('meetings',$data,$id);
                 query('DELETE FROM meeting_participants WHERE meeting_id=?',[$saved]);

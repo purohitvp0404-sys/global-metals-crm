@@ -5,6 +5,7 @@ function migrateModules(): void {
         if (trim($sql) !== '') $db->exec($sql);
     }
     migrateProductClassification();
+    migrateEmployeeAccess();
     atomic(function (): void {
         foreach (rows('SELECT g.id,g.metal_id,g.name,m.name AS metal FROM grades g JOIN metals m ON m.id=g.metal_id LEFT JOIN grade_categories gc ON gc.grade_id=g.id WHERE gc.grade_id IS NULL ORDER BY g.id') as $grade) {
             $name = $grade['name'];
@@ -39,6 +40,14 @@ function migrateProductClassification(): void {
             $db->exec("ALTER TABLE $table MODIFY direction ENUM('Buying','Selling','Brokerage','Machinery','Other') NOT NULL");
         }
     }
+}
+function migrateEmployeeAccess(): void {
+    global $db;
+    $columns = query("SELECT column_name,column_type FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='employees'")->fetchAll(PDO::FETCH_KEY_PAIR);
+    if (stripos($columns['role'] ?? '',"'Data Entry Executive'") === false) {
+        $db->exec("ALTER TABLE employees MODIFY role ENUM('Admin','Employee','Data Entry Executive') NOT NULL DEFAULT 'Employee'");
+    }
+    if (!isset($columns['permission_overrides'])) $db->exec('ALTER TABLE employees ADD permission_overrides TEXT NULL');
 }
 function activeProduct(string $alias): string { return "$alias.active=1 AND $alias.archived_at IS NULL"; }
 function metalOptions(bool $active = true): array {

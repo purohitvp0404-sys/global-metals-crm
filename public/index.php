@@ -9,6 +9,7 @@ if ($root && $resolved && ($root === $resolved || str_starts_with($resolved,$roo
     exit('The private directory must be outside the document root.');
 }
 require $private . '/core.php';
+require $private . '/access.php';
 require $private . '/ui.php';
 require $private . '/auth.php';
 require $private . '/contacts.php';
@@ -34,7 +35,7 @@ if (!is_file(PRIVATE_DIR . '/config.php')) {
 if ($page === 'install') stop(404);
 $db = connect(require PRIVATE_DIR . '/config.php');
 if (isset($_SESSION['employee'])) {
-    $me = row('SELECT id,name,email,role,active,must_change,session_version FROM employees WHERE id=?',[$_SESSION['employee']]);
+    $me = row('SELECT id,name,email,role,active,must_change,session_version,permission_overrides FROM employees WHERE id=?',[$_SESSION['employee']]);
     if (!$me || !$me['active'] || (int)$me['session_version'] !== $_SESSION['version']) {
         $me = null;
         $_SESSION = [];
@@ -54,8 +55,10 @@ if ($page === 'logout') {
     session_regenerate_id(true);
     go('login');
 }
-if ($me['must_change'] && $page !== 'settings') go('settings');
-$writePages = ['settings','contact','scan','contact-lifecycle','conference','opportunity','followup','employees','master','backup','meeting','interaction','ai-action','integrations','mail-compose','mail-account','imap-test','reminders'];
+if ($me['must_change'] && !in_array($page,['password','settings'],true)) go($me['role'] === DATA_ENTRY_ROLE ? 'password' : 'settings');
+if (!routeAllowed($page,$_GET)) stop(403);
+if ($page === 'login') go(employeeHome());
+$writePages = ['settings','password','contact','scan','contact-lifecycle','conference','opportunity','followup','employees','master','backup','meeting','interaction','ai-action','integrations','mail-compose','mail-account','imap-test','reminders'];
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && !in_array($page,$writePages,true)) stop(405);
 match ($page) {
     'dashboard','login'=>dashboard(),
@@ -71,7 +74,8 @@ match ($page) {
     'reports'=>reports(),
     'export'=>exportReport(),
     'backup'=>backup(),
-    'settings'=>settings(),
+    'settings','password'=>settings($page),
+    'contact-changes'=>contactChanges(),
     'meetings'=>meetingList(),
     'meeting'=>meetingPage(),
     'meeting-ics'=>meetingIcs(),

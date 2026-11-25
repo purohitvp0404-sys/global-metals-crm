@@ -91,6 +91,7 @@ function setupForm(bool $ready,array $missing,?string $message,bool $error = tru
     endPage();
 }
 function login(): never {
+    global $me;
     $error = null;
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $email = strtolower(substr(param($_POST,'email'),0,190));
@@ -99,7 +100,7 @@ function login(): never {
         query('DELETE FROM login_limits WHERE expires<? LIMIT 100',[$now - 3600]);
         $limited = false;
         $user = $email !== '' && filter_var($email,FILTER_VALIDATE_EMAIL) ?
-            row('SELECT id,email,password_hash,active,must_change,session_version FROM employees WHERE email=?',[$email]) : [];
+            row('SELECT id,email,password_hash,role,active,must_change,session_version,permission_overrides FROM employees WHERE email=?',[$email]) : [];
         $accountBucket = 'email:' . ($user['email'] ?? $email);
         foreach (['ip:' . ($_SERVER['REMOTE_ADDR'] ?? '')=>30,$accountBucket=>10] as $subject=>$limit) {
             $key = hash('sha256',$subject);
@@ -117,7 +118,8 @@ function login(): never {
             query('DELETE FROM login_limits WHERE bucket=?',[hash('sha256',$accountBucket)]);
             session_regenerate_id(true);
             $_SESSION = ['employee'=>(int)$user['id'],'version'=>(int)$user['session_version'],'csrf'=>bin2hex(random_bytes(32)),'seen'=>$now,'started'=>$now];
-            go($user['must_change'] ? 'settings' : 'dashboard');
+            $me = $user;
+            go($user['must_change'] ? ($user['role'] === DATA_ENTRY_ROLE ? 'password' : 'settings') : employeeHome());
         }
         $error = 'The email or password is incorrect.';
     }
@@ -130,7 +132,7 @@ function login(): never {
     endPage();
     exit;
 }
-function settings(): void {
+function settings(string $page = 'settings'): void {
     global $me;
     $error = null;
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -153,13 +155,13 @@ function settings(): void {
             $_SESSION['version'] = $version;
             $_SESSION['csrf'] = bin2hex(random_bytes(32));
             $_SESSION['flash'] = 'Password changed.';
-            go('settings');
+            go($page);
         } catch (InputError $exception) { $error = $exception->getMessage(); }
     }
-    headPage('Settings','settings');
+    headPage($page === 'password' ? 'Change password' : 'Settings',$page);
     showError($error);
     if ($me['must_change']) notice('Change your temporary password to continue.');
-    formStart('settings');
+    formStart($page);
     echo '<h2>Change password</h2>';
     field('current','Current password','','password',true);
     field('new_password','New password','','password',true);

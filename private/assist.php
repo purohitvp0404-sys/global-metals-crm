@@ -156,6 +156,7 @@ function aiAction(): void {
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') stop(405);
     $purpose = param($_POST,'purpose');
     if (in_array($purpose,['card','card-vision'],true)) {
+        requirePermission('card_scan');
         header('Content-Type: application/json; charset=UTF-8');
         $fields = array_keys(CONTACT_FIELDS);
         $schema = ['type'=>'object','properties'=>array_fill_keys($fields,['type'=>'string']),'required'=>$fields,'additionalProperties'=>false];
@@ -195,6 +196,7 @@ function aiAction(): void {
         }
         return;
     }
+    if (!routeAllowed('ai-action-non-card')) stop(403);
     if ($purpose === 'summary') {
         $interaction = record('interactions',nullableId('interaction') ?? 0);
         interactionRead($interaction);

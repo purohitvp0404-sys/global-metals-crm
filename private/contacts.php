@@ -247,13 +247,15 @@ function contactEditor(string $page): void {
     $id = idValue($_GET['id'] ?? null);
     $contact = $id ? record('contacts',$id) : [];
     $archived = $id && $contact['archived_at'] !== null;
+    if ($id && !can('contact_view')) stop(403);
     if ($archived && $me['role'] !== 'Admin') stop(404);
-    if ($id && $_SERVER['REQUEST_METHOD'] === 'POST' && ($me['role'] !== 'Admin' || $archived)) stop(403);
-    $readOnly = $id && ($archived || $me['role'] !== 'Admin');
+    if ($id && $_SERVER['REQUEST_METHOD'] === 'POST' && (!can('contact_edit') || $archived)) stop(403);
+    $readOnly = $id && ($archived || !can('contact_edit'));
     $error = null;
     $duplicates = [];
     $sides = ['front'=>'Front','back'=>'Back'];
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        requirePermission($id ? 'contact_edit' : 'contact_create');
         try {
             $data = [];
             foreach (CONTACT_FIELDS as $key=>[, $length,$kind]) $data[$key] = $kind === 'email' ? emailValue($key) : value($key,$length);
@@ -267,10 +269,16 @@ function contactEditor(string $page): void {
                 $image = uploadedCard($key);
                 if ($image) $images[$side] = $image;
             }
+            if ($images) requirePermission('card_scan');
             $saved = atomic(function () use ($data,$id,$me,$images): int {
+                requirePermission($id ? 'contact_edit' : 'contact_create',true);
+                if ($id) requirePermission('contact_view',true);
+                if ($images) requirePermission('card_scan',true);
+                $previous = null;
                 if ($id) {
                     $locked = row('SELECT revision,archived_at FROM contacts WHERE id=? FOR UPDATE',[$id]);
                     if ($locked['archived_at'] !== null || (string)($locked['revision'] ?? '') !== param($_POST,'revision')) throw new InputError('This contact changed. Reload it before editing.');
+                    $previous = contactSnapshot($id);
                 }
                 $allowed = gradeOptions(true);
                 $old = $id ? rows('SELECT grade_id,direction FROM contact_products WHERE contact_id=?',[$id]) : [];
@@ -331,9 +339,11 @@ function contactEditor(string $page): void {
                         [$saved,$side,$image['mime'],$image['image'],$me['id'],$image['mime'],$image['image'],$me['id']]);
                 }
                 audit($images ? ($id ? 'updated with card' : 'created with card') : ($id ? 'updated' : 'created'),'contact',$saved);
+                recordContactChange($saved,$id ? 'Edited' : 'Created',$previous);
                 return $saved;
             });
             $_SESSION['flash'] = 'Contact saved.';
+            if (!can('contact_view')) go(employeeHome());
             go('contact',['id'=>$saved]);
         } catch (InputError $exception) { $error = $exception->getMessage(); }
     }
@@ -343,7 +353,7 @@ function contactEditor(string $page): void {
         $creator = record('employees',(int)$contact['created_by']);
         echo '<p class="muted">Added by ' . e($creator['name']) . ' on ' . e($contact['created_at']) . ' · Updated ' . e($contact['updated_at']) . ' IST</p><div class="actions">';
         if (!$archived) {
-        if ($me['role'] === 'Admin') echo '<a class="button secondary" href="#edit-contact">Edit contact</a>';
+        if (can('contact_edit')) echo '<a class="button secondary" href="#edit-contact">Edit contact</a>';
         buttonLink('Schedule meeting','meeting',['contact'=>$id],true);
         buttonLink('Relationship timeline','relationships',['contact'=>$id],true);
         buttonLink('Record interaction','interaction',['contact'=>$id],true);
@@ -360,6 +370,7 @@ function contactEditor(string $page): void {
         echo '</div>';
     }
     if ($id && $me['role'] === 'Admin') {
+        buttonLink('View contact change history','contact-changes',['id'=>$id],true);
         formStart('contact-lifecycle',['id'=>$id]);
         if (!$archived) echo '<label class="check"><input type="checkbox" name="confirm_archive" value="1" required> Confirm moving this contact to Archived Contacts</label>';
         echo '<button name="action" value="' . ($archived ? 'restore' : 'archive') . '">' . ($archived ? 'Restore contact' : 'Delete contact (archive)') . '</button></form>';
@@ -372,6 +383,7 @@ function contactEditor(string $page): void {
     if ($id) echo '<h2 id="edit-contact">Edit contact</h2>';
     formStart($page,($id ? ['id'=>$id] : []),true);
     if ($id) echo '<input type="hidden" name="revision" value="' . e(param($_POST,'revision') ?: $contact['revision']) . '">';
+    if (can('card_scan')) {
     echo '<section id="card-scanner" data-endpoint="' . e(url('ai-action')) . '"><h2>Visiting card images</h2>';
     echo '<div class="form-grid">';
     foreach (['front'=>'Front','back'=>'Back'] as $key=>$side) {
@@ -394,6 +406,7 @@ function contactEditor(string $page): void {
     echo '<p id="ocr-status" role="status"></p><div id="card-suggestions" hidden></div>';
     echo '<details id="ocr-result" hidden><summary>Raw OCR text</summary><pre></pre></details></section>';
     echo '<script type="module" src="assets/card-scanner.js?v=1.0.1"></script>';
+    }
     echo '<h2>Contact information</h2><div class="form-grid">';
     foreach (CONTACT_FIELDS as $key=>[$label,$length,$kind]) field($key,$label,$contact[$key] ?? '',$kind,false,$length);
     echo '<input type="hidden" name="roles_present" value="1">';
@@ -435,7 +448,8 @@ function contactEditor(string $page): void {
         foreach ($duplicates as $duplicate) echo '<li>' . linkTo(contactName($duplicate) . ' · ' . $duplicate['company'] . ' · ' . $duplicate['email'],'contact',['id'=>$duplicate['id']]) . '</li>';
         echo '</ul><label class="check"><input type="checkbox" name="confirm_duplicate" value="1" required> Save this as a separate contact</label></div>';
     }
-    echo '<div class="actions"><button>Save contact</button></div></form>';
+    if ($id ? can('contact_edit') : can('contact_create')) echo '<div class="actions"><button>Save contact</button></div>';
+    echo '</form>';
     endPage();
 }
 
@@ -469,10 +483,54 @@ function contactLifecycle(): never {
         if (!$current) stop(404);
         $archiving = $action === 'archive';
         if ($archiving === ($current['archived_at'] !== null)) return;
+        $previous = contactSnapshot($id);
         save('contacts',['archived_at'=>$archiving ? date('Y-m-d H:i:s') : null,
             'revision'=>(int)$current['revision']+1,'updated_by'=>$me['id']],$id);
         audit($archiving ? 'archived' : 'restored','contact',$id);
+        recordContactChange($id,$archiving ? 'Archived' : 'Restored',$previous);
     });
     $_SESSION['flash'] = $action === 'archive' ? 'Contact moved to Archived Contacts.' : 'Contact restored.';
     go('archived-contacts');
+}
+
+function contactSnapshot(int $id): array {
+    $contact = record('contacts',$id);
+    return [
+        'contact'=>array_intersect_key($contact,CONTACT_FIELDS + array_fill_keys(['classification','archived_at','revision'],true)),
+        'business_types'=>rows('SELECT direction,name FROM contact_business_types WHERE contact_id=? ORDER BY direction,name',[$id]),
+        'metals'=>rows('SELECT cm.direction,m.id,m.name FROM contact_metals cm JOIN metals m ON m.id=cm.metal_id WHERE cm.contact_id=? ORDER BY cm.direction,m.id',[$id]),
+        'categories'=>rows('SELECT cc.direction,p.id,m.name AS metal,p.name FROM contact_categories cc JOIN product_categories p ON p.id=cc.category_id JOIN metals m ON m.id=p.metal_id WHERE cc.contact_id=? ORDER BY cc.direction,p.id',[$id]),
+        'grades'=>rows('SELECT cp.direction,g.id,m.name AS metal,p.name AS category,g.name FROM contact_products cp JOIN grades g ON g.id=cp.grade_id JOIN metals m ON m.id=g.metal_id JOIN grade_categories gc ON gc.grade_id=g.id JOIN product_categories p ON p.id=gc.category_id WHERE cp.contact_id=? ORDER BY cp.direction,g.id',[$id]),
+        'conferences'=>rows('SELECT c.id,c.name FROM contact_conferences cc JOIN conferences c ON c.id=cc.conference_id WHERE cc.contact_id=? ORDER BY c.id',[$id]),
+        'cards'=>rows('SELECT side,mime,uploaded_by,SHA2(image,256) AS checksum FROM cards WHERE contact_id=? ORDER BY side',[$id])
+    ];
+}
+function recordContactChange(int $id,string $action,?array $previous): void {
+    global $me;
+    save('contact_changes',[
+        'contact_id'=>$id,'employee_id'=>$me['id'],'employee_name'=>$me['name'],'action'=>$action,
+        'previous_values'=>$previous === null ? null : json_encode($previous,JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
+        'updated_values'=>json_encode(contactSnapshot($id),JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)
+    ]);
+}
+function contactChanges(): void {
+    admin();
+    $id = idValue($_GET['id'] ?? null);
+    $before = idValue($_GET['before'] ?? null);
+    $where = [];
+    $args = [];
+    if ($id) { $where[] = 'x.contact_id=?'; $args[] = $id; }
+    if ($before) { $where[] = 'x.id<?'; $args[] = $before; }
+    $history = rows('SELECT x.*,c.first_name,c.last_name,c.company FROM contact_changes x JOIN contacts c ON c.id=x.contact_id' .
+        ($where ? ' WHERE ' . implode(' AND ',$where) : '') . ' ORDER BY x.id DESC LIMIT 31',$args);
+    headPage('Contact change history','contact-changes');
+    $pretty = static fn(?string $json): string => $json === null ? 'New contact' :
+        '<details><summary>View values</summary><pre>' . e(json_encode(json_decode($json,true),JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)) . '</pre></details>';
+    table(['Date and time (IST)','Employee','Contact','Action','Previous values','Updated values'],array_slice($history,0,30),fn($item)=>[
+        e($item['changed_at']),e($item['employee_name']),linkTo(contactName($item),'contact',['id'=>$item['contact_id']]),
+        e($item['action']),$pretty($item['previous_values']),$pretty($item['updated_values'])
+    ]);
+    if (count($history)>30) buttonLink('Older changes','contact-changes',array_filter(['id'=>$id,'before'=>$history[29]['id']]),true);
+    if ($id || $before) buttonLink('All recent changes','contact-changes',[],true);
+    endPage();
 }

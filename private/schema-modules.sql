@@ -98,3 +98,13 @@ CREATE TABLE IF NOT EXISTS contact_business_types (
  name VARCHAR(120) NOT NULL, PRIMARY KEY(contact_id,direction,name), KEY(name,contact_id),
  FOREIGN KEY(contact_id) REFERENCES contacts(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS contact_changes (
+ id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, contact_id INT UNSIGNED NOT NULL,
+ employee_id INT UNSIGNED NOT NULL, employee_name VARCHAR(120) NOT NULL,
+ changed_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+ action ENUM('Created','Edited','Archived','Restored') NOT NULL,
+ previous_values MEDIUMTEXT NULL, updated_values MEDIUMTEXT NOT NULL,
+ KEY(contact_id,id), FOREIGN KEY(contact_id) REFERENCES contacts(id),
+ FOREIGN KEY(employee_id) REFERENCES employees(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

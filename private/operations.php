@@ -7,7 +7,7 @@ function dashboard(): void {
     buttonLink('Add contact','contact',[],true);
     buttonLink('Scan visiting card','scan');
     echo '</div></div>';
-    buttonLink('Meeting calendar','meetings',[],true);
+    if (routeAllowed('meetings')) buttonLink('Meeting calendar','meetings',[],true);
     buttonLink('Meeting reminders','reminders',[],true);
     echo '<div class="metrics">';
     foreach ([
@@ -15,20 +15,27 @@ function dashboard(): void {
         ['Suppliers',$counts['suppliers'],'suppliers',[]],['Brokers',$counts['brokers'],'brokers',[]],["Today's follow-ups",$due['today'],'followups',['when'=>'today']],
         ['Overdue follow-ups',$due['overdue'],'followups',['when'=>'overdue']]
     ] as [$label,$total,$route,$parameters]) {
+        if (!routeAllowed($route,$parameters)) continue;
         echo '<a class="metric" href="' . e(url($route,$parameters)) . '"><span>' . e($label) . '</span><strong>' . e($total) . '</strong></a>';
     }
-    echo '</div><div class="charts">';
-    foreach (breakdowns() as [$title,$filter,$sql]) {
-        if ($filter === 'grade') continue;
-        chart($title,$filter,rows($sql . ' LIMIT 8'));
+    echo '</div>';
+    if (can('contact_view')) {
+        echo '<div class="charts">';
+        foreach (breakdowns() as [$title,$filter,$sql]) {
+            if ($filter === 'grade') continue;
+            chart($title,$filter,rows($sql . ' LIMIT 8'));
+        }
+        echo '</div><section class="section"><h2>Recent contacts</h2>';
+        contactsTable(rows('SELECT c.*,e.name AS employee FROM contacts c JOIN employees e ON e.id=c.created_by WHERE c.archived_at IS NULL ORDER BY c.id DESC LIMIT 8'));
+        echo '</section>';
     }
-    echo '</div><section class="section"><h2>Recent contacts</h2>';
-    contactsTable(rows('SELECT c.*,e.name AS employee FROM contacts c JOIN employees e ON e.id=c.created_by WHERE c.archived_at IS NULL ORDER BY c.id DESC LIMIT 8'));
-    echo '</section><section class="section"><h2>Due today</h2>';
-    followupTable(array_slice(followupRecords(['when'=>'today']),0,8));
-    echo '</section><section class="section"><h2>Overdue</h2>';
-    followupTable(array_slice(followupRecords(['when'=>'overdue']),0,8));
-    echo '</section>';
+    if (routeAllowed('followups')) {
+        echo '<section class="section"><h2>Due today</h2>';
+        followupTable(array_slice(followupRecords(['when'=>'today']),0,8));
+        echo '</section><section class="section"><h2>Overdue</h2>';
+        followupTable(array_slice(followupRecords(['when'=>'overdue']),0,8));
+        echo '</section>';
+    }
     endPage();
 }
 function breakdowns(): array {
@@ -56,6 +63,7 @@ function chart(string $title,string $filter,array $items): void {
     echo '</section>';
 }
 function reports(): void {
+    requirePermission('reports');
     global $me;
     headPage('Reports','reports');
     echo '<div class="actions">';
@@ -98,6 +106,7 @@ function csvDownload(string $name,array $headers,iterable $records,callable $map
     exit;
 }
 function exportReport(): never {
+    requirePermission('export');
     $source = param($_GET,'source');
     if ($source === 'audit') {
         admin();
@@ -134,7 +143,7 @@ function backup(): never {
     admin();
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') stop(405);
     audit('downloaded','backup');
-    $tables = ['employees','metals','grades','conferences','contacts','contact_metals','contact_products','contact_conferences','cards','opportunities','followups','followup_history','audit_log','product_categories','grade_categories','contact_categories','contact_business_types','companies','meetings','meeting_participants','interactions','interaction_revisions','mail_accounts','mail_drafts','attachments','crm_options','ai_usage','reminder_events'];
+    $tables = ['employees','metals','grades','conferences','contacts','contact_metals','contact_products','contact_conferences','cards','opportunities','followups','followup_history','audit_log','product_categories','grade_categories','contact_categories','contact_business_types','companies','meetings','meeting_participants','interactions','interaction_revisions','mail_accounts','mail_drafts','attachments','crm_options','ai_usage','reminder_events','contact_changes'];
     $db->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
     $db->beginTransaction();
     $out = fopen('php://temp/maxmemory:1048576','w+');
@@ -172,21 +181,24 @@ function employees(): void {
     $error = null;
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         try {
-            $data = ['name'=>value('name',120,true),'email'=>emailValue('email',true),'role'=>choice('role',['Admin','Employee']),
+            $data = ['name'=>value('name',120,true),'email'=>emailValue('email',true),'role'=>choice('role',['Admin','Employee',DATA_ENTRY_ROLE]),
                 'active'=>(int)choice('active',['1','0'])];
+            $overrides = permissionOverrides($data['role']);
             $reset = !$id || ($_POST['new_password'] ?? '') !== '';
             if ($id === (int)$me['id'] && ($data['role'] !== 'Admin' || !$data['active'] || $reset)) throw new InputError('Use Settings to change your own password. Another administrator must change your role or deactivate your account.');
             if ($reset) {
                 $data['password_hash'] = password_hash(passwordInput('new_password'),PASSWORD_DEFAULT);
                 $data['must_change'] = 1;
             }
-            $saved = atomic(function () use ($data,$id,$reset,$me) {
+            $saved = atomic(function () use ($data,$id,$reset,$me,$overrides) {
                 $administrators = rows("SELECT id FROM employees WHERE role='Admin' AND active=1 ORDER BY id FOR UPDATE");
                 if (!in_array((int)$me['id'],array_map('intval',array_column($administrators,'id')),true)) stop(403);
                 if ($id) {
                     $current = row('SELECT * FROM employees WHERE id=? FOR UPDATE',[$id]);
+                    if ($current['role'] !== $data['role'] && $overrides === null) $data['permission_overrides'] = null;
                     if ($reset || $current['role'] !== $data['role'] || (int)$current['active'] !== $data['active']) $data['session_version'] = (int)$current['session_version'] + 1;
                 }
+                if ($overrides !== null) $data['permission_overrides'] = $data['role'] === 'Admin' ? null : $overrides;
                 $saved = save('employees',$data,$id);
                 audit(!$id ? 'created' : ($reset ? 'reset password' : 'updated'),'employee',$saved);
                 return $saved;
@@ -204,9 +216,17 @@ function employees(): void {
         echo '<h2>' . ($id ? 'Edit employee' : 'New employee') . '</h2><div class="form-grid">';
         field('name','Name',$account['name'] ?? '','text',true,120);
         field('email','Work email',$account['email'] ?? '','email',true,190);
-        selectField('role','Role',enums(['Employee','Admin']),$account['role'] ?? 'Employee');
+        selectField('role','Role',enums(['Employee',DATA_ENTRY_ROLE,'Admin']),$account['role'] ?? 'Employee');
         selectField('active','Account status',['1'=>'Active','0'=>'Inactive'],$account['active'] ?? 1);
         if ($id !== (int)$me['id']) field('new_password',$id ? 'Temporary password for reset' : 'Temporary password','','password',!$id);
+        echo '</div><h3>Individual permissions</h3><p class="muted">Role defaults apply unless overridden. Data Entry Executives cannot receive reports or bulk export privileges. Administrator privileges are fixed.</p>';
+        echo '<input type="hidden" name="permissions_present" value="1"><div class="form-grid">';
+        $overrides = json_decode($account['permission_overrides'] ?? '{}',true);
+        foreach (EMPLOYEE_PERMISSIONS as $key=>$label) {
+            $selected = isset($overrides[$key]) ? ($overrides[$key] ? 'enable' : 'disable') : 'inherit';
+            if (is_string($_POST['permissions'][$key] ?? null)) $selected = $_POST['permissions'][$key];
+            selectField('permissions[' . $key . ']',$label,['inherit'=>'Use role default','enable'=>'Enable','disable'=>'Disable'],$selected);
+        }
         echo '</div><button>Save employee</button></form>';
     }
     table(['Name','Email','Role','Status'],rows('SELECT id,name,email,role,active FROM employees ORDER BY name'),fn($employee)=>[

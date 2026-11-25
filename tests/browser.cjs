@@ -126,6 +126,29 @@ async function run() {
             console.log('PASS ' + engine + ' ' + device);
             await context.close();
         }
+        if (process.env.GM_TEST_DATA_ENTRY === '1') {
+            const { defaultBrowserType, ...settings } = devices['iPhone 13'];
+            const context = await browser.newContext(settings);
+            const page = await context.newPage();
+            await page.goto(address + '?page=login');
+            await page.locator('[name=email]').fill('entry-access@example.test');
+            await page.locator('[name=login_password]').fill('Entry-Final-Fixture-123');
+            await page.getByRole('button',{name:'Sign in'}).click();
+            await page.getByRole('heading',{name:'Dashboard',exact:true}).waitFor();
+            await page.locator('.mobile-menu summary').click();
+            for (const forbidden of ['Reports','Settings','Product master','Employees','Archived Contacts','Integrations']) {
+                assert.equal(await page.getByRole('link',{name:forbidden,exact:true}).count(),0);
+            }
+            await checkLayout(page,'restricted navigation');
+            await page.getByRole('navigation',{name:'Quick actions'}).getByRole('link',{name:'Scan Card',exact:true}).click();
+            await page.locator('[name=front]').setInputFiles(sample('front'));
+            await page.locator('[data-side=front] canvas').waitFor();
+            await page.locator('#ocr-button').click();
+            await page.locator('[data-field-suggestion=first_name]').waitFor({timeout:60000});
+            assert.equal((await page.goto(address + '?page=export')).status(),403);
+            console.log('PASS ' + engine + ' Data Entry Executive iPhone navigation and device OCR');
+            await context.close();
+        }
     } finally {
         await browser.close();
     }
